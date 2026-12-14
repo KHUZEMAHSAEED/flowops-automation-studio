@@ -1,6 +1,13 @@
 # FlowOps Automation Studio — AI & WhatsApp Workflow Demo Suite
 
-A full-stack, interactive client demo platform built with **React + Vite + Node.js (Express + `node:sqlite`)** to showcase and sell **AI & WhatsApp Workflow Automation** to SMEs in **Pakistan (PKR)** and **International markets (USD)**.
+A full-stack, interactive client demo platform built with **React 18 + Vite 6 + Node.js (Express + `node:sqlite`)** to showcase, demo, and sell **AI & WhatsApp Workflow Automation** to SMEs in **Pakistan (PKR)** and **International markets (USD)**—100% functional offline with zero API keys required by default.
+
+**Key Highlights:**
+* **7 Complete Business Verticals:** COD E-Commerce, Clinics, Digital Marketing Agencies, Real Estate, Restaurant / Cloud Kitchen, Salon & Spa, and School Admissions.
+* **AI Growth Tools & Offline RAG:** Pure-JS Okapi BM25 Knowledge Base (`server/kb.js`), `+1h / +24h / +3d` Follow-Up Sequences with auto-stop on reply, and segmented Broadcast Campaigns.
+* **Real-World Connectors:** Meta WhatsApp Cloud API (`GET/POST` + HMAC-SHA256 verification), Shopify / WooCommerce / Meta Lead Ads webhooks, PostEx / TCS / Leopards / Aramex courier adapters, Slack/Discord/Telegram alerts, and 7-dataset CSV exports.
+* **Product & Client-Readiness:** Multi-tenant JWT Workspaces, read-only shareable prospect links (`#/share/<token>`), 6-step Guided Tour, live SVG Analytics dashboard, Tiered PDF Proposals, Trilingual UX (**English**, **Roman Urdu**, **اردو Native RTL**), Voice/Photo media simulation, and importable n8n v1 `.json` workflows.
+* **Production Hardening:** AES-256-GCM encryption at rest for saved secrets, schema validation, sliding-window rate limiting, `/api/health` endpoint, Docker + `.env.example` + Render/Railway/VPS deployment guides.
 
 ---
 
@@ -93,12 +100,11 @@ Seven high-intent niches were designed with clear offers, pricing tiers, workflo
 
 ### Phase 3: Sales-Closing Pack (Out-of-the-Box Realism, No External APIs Required)
 * **30-Second Prospect Rebrander:** Customize COD store name, courier, flagship product/price, clinic name, address, timings, flagship treatment/fee, and real estate agency/listing live before a client call (`GET/POST /api/prospect`).
-* **English + Roman Urdu Bilingual Mode:** Toggle between English and natural Pakistani Roman Urdu across bot replies, quick-test chips, and safety guardrails (`POST /api/lang/toggle`).
-* **Interactive Niche ROI Calculators:** Live slider calculators on COD, Clinic, Agency, and Real Estate pages computing monthly PKR/USD savings, recovered revenue, and payback multiples.
-* **1-Click Client Proposal Generator:** Generates a scope & ROI proposal modal populated from the live ROI calculator with **Copy Pitch Text** and **Print / Save PDF** (`@media print` layout).
+* **Trilingual Mode (`English` / `Roman Urdu` / `اردو RTL`):** Cycle between English, Roman Urdu, and Native Urdu script (`ur-script`) with automatic right-to-left (`dir="rtl"`) layout and localized bot/follow-up/media replies (`POST /api/lang/toggle`).
+* **Interactive Niche ROI Calculators:** Live slider calculators on COD, Clinic, Agency, and Real Estate pages computing monthly PKR/USD savings, recovered revenue, and payback multiples (plus ROI pricing pitches across Restaurant, Salon, and School pages).
+* **Tiered Client Proposal & PDF Generator:** Generates tiered quotes (**Starter / Basic**, **Growth / Pro**, **Scale / Enterprise**) with auto-numbered Quote IDs (`QT-YYYY-...`), issue/validity dates, commercial terms, `.txt` download, copyable pitch, and one-click PDF print layout.
 * **Realistic WhatsApp Simulator UX:**
-  * Animated `typing...` indicator and 3-dot typing bubble before bot replies.
-  * Rich message cards rendered inline (`meta.card`):
+  * Animated `typing...` indicator, audio waveform voice-note bubbles (`Voice`), photo attachments (`Photo` receipts/prescriptions/complaints), and 13 inline rich cards (`meta.card`):
     * `tracking`: Courier badge, tracking ID, and 3-step progress bar (*Ordered → Confirmed → Dispatched*).
     * `location`: Clinic Google Maps pin banner, address, timings, and directions link.
     * `appointment`: Confirmed visit slip with booking code, specialist, date, time, and fee.
@@ -111,6 +117,7 @@ Seven high-intent niches were designed with clear offers, pricing tiers, workflo
     * `kb_answer`: Matched Knowledge Base FAQ card with doc code and BM25 relevance score.
     * `followup`: Timed follow-up step card (`+1h`, `+24h`, `+3d`) showing progress.
     * `broadcast`: Segmented broadcast offer card with campaign ID and target segment.
+    * `media_ack`: Voice-note transcript / photo receipt / medical prescription guardrail confirmation card.
 
 ### Phase 4: Extended Niches & Phase 1 Growth Features
 * Added **Niche 4: Real Estate Lead Qualifier & Viewing Desk** (`RealEstatePage.jsx`, `realestate_properties` & `realestate_leads`, `/api/realestate/*`).
@@ -156,6 +163,7 @@ d:\laragon\www\ideas\
 ├── Dockerfile                        # Multi-stage Node 22 production container
 ├── .dockerignore                     # Exclude node_modules, sqlite & env files
 ├── .env.example                      # Documented environment variables template
+├── .gitignore                        # Exclude dependencies, build artifacts, .sqlite & .env
 ├── DEPLOY.md                         # Render, Railway & VPS/Nginx deploy guide
 ├── README.md                         # Project documentation
 ├── data/
@@ -242,7 +250,7 @@ d:\laragon\www\ideas\
   * `GET /api/hub` — Hub counts, active settings, and effective market branding.
   * `POST /api/settings` — Update agency brand, market, language, or optional Gemini/OpenAI API key.
   * `POST /api/market/toggle` — Switch between `Pakistan (PKR)` and `International (USD)` and re-seed.
-  * `POST /api/lang/toggle` — Switch between `English` and `Roman Urdu / Bilingual`.
+  * `POST /api/lang/toggle` — Cycle between `en`, `ur` (Roman Urdu), and `ur-script` (`اردو RTL`), or pass `{ mode }` explicitly.
   * `GET /api/prospect` & `POST /api/prospect` — Read, apply, or reset prospect rebranding overrides.
   * `POST /api/reset` — Reset all tables, sequence counters, and prospect overrides to clean seed state.
 * **Niche 1 (COD Stores):**
@@ -329,7 +337,21 @@ npm test
 ```
 Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Meta WhatsApp Cloud API challenge & HMAC-SHA256 webhooks, Shopify/WooCommerce/Meta Lead inbound webhooks, 4 Courier tracking adapters, Escalation Alerts, CSV exports across all 7 tables, multi-tenant JWT auth & workspace isolation, shareable read-only preview links, analytics telemetry, Native Urdu (`اردو`) RTL voice/image media simulation, importable n8n blueprint downloads, AES-256-GCM encrypted API keys (never leaked to client), strict input validation, sliding-window rate limiting (`429`), consistent error envelopes, Prospect Rebranding, rich WhatsApp cards, and full reset/market toggling.
 
-### Optional Live AI Mode
+### Run with Docker
+```bash
+docker build -t flowops-studio .
+docker run -d -p 3001:3001 -v flowops_data:/app/data --name flowops-studio flowops-studio
+```
+
+### Seeded Demo Accounts & Share Links (`Workspaces`)
+| Item | Value | Notes |
+| :--- | :--- | :--- |
+| **Agency Admin Login** | `demo@flowops.pk` / `flowops123` | Sees `WS-101`, `WS-103`, plus custom created workspaces |
+| **Brand Owner Login** | `client@khaas.pk` / `client123` | Branded for `WS-102` (*Khaas Apparel & Bridal Salon*) |
+| **Shareable Links** | `/#/share/flowops-demo-share`, `/#/share/khaas-studio-share`, `/#/share/nexus-global-share` | Secret-free read-only prospect preview views |
+| **Guided Tour** | Click **Guided Tour** or open `/?tour=1` | Interactive 6-step walkthrough across Hub -> COD -> Tools -> Connectors -> Analytics -> n8n |
+
+### Optional Live AI & Connector Modes
 Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored encrypted via AES-256-GCM in `data/demo.sqlite` and never returned to the client). Inside **Connectors**, you can optionally switch WhatsApp Cloud API, Slack/Discord/Telegram Alerts, or Couriers from offline **Mock Mode** to live API credentials at any time.
 
 ---
