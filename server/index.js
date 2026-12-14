@@ -53,7 +53,7 @@ import {
   snapshotCurrentOverrides,
   verifyPassword,
 } from './auth.js';
-import { buildImportableBlueprints, computeAnalyticsOverview } from './analytics.js';
+import { buildImportableBlueprints, computeAnalyticsOverview, computeBillingUsage } from './analytics.js';
 import { createRateLimiter, sendError, validateMiddleware } from './security.js';
 import {
   assignInboxThread,
@@ -2210,6 +2210,10 @@ export function createApp(options = {}) {
 
   app.get('/api/analytics/overview', (req, res) => {
     res.json({ ok: true, ...computeAnalyticsOverview() });
+  });
+
+  app.get('/api/billing/usage', (_req, res) => {
+    res.json({ ok: true, usage: computeBillingUsage() });
   });
 
   app.post('/api/media/simulate', async (req, res) => {

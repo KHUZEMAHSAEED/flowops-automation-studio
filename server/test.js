@@ -744,6 +744,44 @@ try {
   assert.ok(String(gTestSync.calendar.status).includes('Calendar Event'));
   await req('POST', '/api/integrations/google/settings', { oauth_token: '' });
 
+  // 3o. Phase 5D: Multimodal OCR Auto-Verification, Usage Metering & Retainer ROI
+  // First create a pending payment link on ORD-1042, then simulate receipt OCR upload with TID & Amount
+  const pendingDeposit = await req('POST', '/api/payments/create', {
+    niche: 'cod',
+    thread_id: 'ORD-1042',
+    customer_name: 'Ayesha Siddiqui',
+    title: 'Priority Dispatch Deposit',
+    total_amount: 4950,
+    deposit_amount: 500,
+    send_to_chat: false,
+  });
+  const ocrReceipt = await req('POST', '/api/media/simulate', {
+    niche: 'cod',
+    thread_id: 'ORD-1042',
+    media_type: 'image',
+    media_label: 'Easypaisa Receipt TID-778899.jpg',
+    caption: 'Paid Rs 500 transfer TID-778899',
+  });
+  assert.equal(ocrReceipt.result.media_handled, 'image');
+  assert.ok(ocrReceipt.result.reply.includes(pendingDeposit.link.link_code), 'Expected OCR to auto-verify pending payment link');
+
+  const audioUploadOffline = await req('POST', '/api/media/simulate', {
+    niche: 'cod',
+    thread_id: 'ORD-1042',
+    media_type: 'audio',
+    duration: '0:06',
+    mime_type: 'audio/ogg',
+    audio_base64: Buffer.from('mock-audio-bytes').toString('base64'),
+    transcript: '',
+  });
+  assert.equal(audioUploadOffline.result.media_handled, 'audio_fallback');
+
+  const billing = await req('GET', '/api/billing/usage');
+  assert.ok(billing.usage.bot_messages_sent >= 1);
+  assert.ok(billing.usage.hours_saved > 0);
+  assert.ok(billing.usage.roi_multiple >= 0);
+  assert.equal(billing.usage.quota_limit, 10000);
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');

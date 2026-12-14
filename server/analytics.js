@@ -154,6 +154,53 @@ export function computeAnalyticsOverview() {
 }
 
 /**
+ * Compute per-workspace SaaS usage metering & monthly retainer ROI report.
+ */
+export function computeBillingUsage() {
+  const db = getDb();
+  const wsId = currentWorkspaceId();
+  const mkt = effectiveMarketConfig();
+  const overview = computeAnalyticsOverview();
+
+  const botMessages = db.prepare("SELECT COUNT(*) AS c FROM messages WHERE workspace_id = ? AND sender = 'bot'").get(wsId).c;
+  const totalMessages = db.prepare('SELECT COUNT(*) AS c FROM messages WHERE workspace_id = ?').get(wsId).c;
+  const inboundWebhooks = db.prepare("SELECT COUNT(*) AS c FROM webhook_logs WHERE workspace_id = ? AND direction = 'inbound'").get(wsId).c;
+  const kbHits = db.prepare("SELECT COUNT(*) AS c FROM webhook_logs WHERE workspace_id = ? AND event_type LIKE 'kb.%'").get(wsId).c;
+  const googleSyncs = db.prepare('SELECT COUNT(*) AS c FROM google_sync_events WHERE workspace_id = ?').get(wsId).c;
+  const paymentLinks = db.prepare('SELECT COUNT(*) AS c FROM payment_links WHERE workspace_id = ?').get(wsId).c;
+  const scheduledJobs = db.prepare('SELECT COUNT(*) AS c FROM scheduled_jobs WHERE workspace_id = ?').get(wsId).c;
+
+  const hoursSaved = Math.round(((botMessages * 4 + inboundWebhooks * 3 + googleSyncs * 2) / 60) * 10) / 10;
+  const monthlyRetainer = mkt.mode === 'pk' ? 75000 : 1200;
+  const totalRoiValue =
+    Number(overview.kpis.rto_saved_amount || 0) +
+    Number(overview.kpis.recovered_revenue || 0) +
+    Number(overview.kpis.no_show_saved_amount || 0);
+  const roiMultiple = monthlyRetainer > 0 ? +(totalRoiValue / monthlyRetainer).toFixed(1) : 0;
+  const quotaLimit = 10000;
+
+  return {
+    workspace_id: wsId,
+    currency: mkt.currency,
+    market_mode: mkt.mode,
+    plan_name: 'FlowOps Agency Pro',
+    quota_limit: quotaLimit,
+    quota_used_pct: Math.min(100, +((botMessages / quotaLimit) * 100).toFixed(2)),
+    bot_messages_sent: botMessages,
+    total_messages: totalMessages,
+    inbound_webhooks: inboundWebhooks,
+    kb_hits: kbHits,
+    google_syncs: googleSyncs,
+    payment_links_created: paymentLinks,
+    scheduled_jobs: scheduledJobs,
+    hours_saved: hoursSaved,
+    monthly_retainer: monthlyRetainer,
+    total_roi_value: totalRoiValue,
+    roi_multiple: roiMultiple,
+  };
+}
+
+/**
  * Generate full n8n-importable v1 JSON blueprints wired directly to real FlowOps REST/Webhook URLs.
  */
 export function buildImportableBlueprints(baseUrl = 'http://127.0.0.1:3001') {

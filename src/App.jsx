@@ -226,7 +226,7 @@ export default function App() {
         {route === 'connectors' && <ConnectorsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'inbox' && <InboxPage refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'payments' && <PaymentsPage refreshKey={refreshKey} onToast={showToastMsg} />}
-        {route === 'analytics' && <AnalyticsPage refreshKey={refreshKey} onNavigate={navigate} />}
+        {route === 'analytics' && <AnalyticsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'workspaces' && (
           <WorkspacesPage
             refreshKey={refreshKey}

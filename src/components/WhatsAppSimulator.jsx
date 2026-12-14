@@ -356,16 +356,39 @@ export default function WhatsAppSimulator({
     await runWithTyping(() => onSendText(payload));
   }
 
+  function handleLocalAudioPick(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = dataUrl.includes(',') && dataUrl.length < 600000 ? dataUrl.split(',')[1] : '';
+      sendMediaPayload({
+        media_type: 'audio',
+        media_label: file.name,
+        duration: voiceDuration,
+        mime_type: file.type || 'audio/ogg',
+        audio_base64: base64,
+        transcript: voiceTranscript,
+      });
+    };
+    reader.readAsDataURL(file);
+  }
+
   function handleLocalImagePick(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = dataUrl.includes(',') && dataUrl.length < 600000 ? dataUrl.split(',')[1] : '';
       sendMediaPayload({
         media_type: 'image',
         media_label: file.name,
         caption: file.name,
-        preview_url: typeof reader.result === 'string' && reader.result.length < 90000 ? reader.result : '',
+        mime_type: file.type || 'image/jpeg',
+        image_base64: base64,
+        preview_url: dataUrl.length < 90000 ? dataUrl : '',
       });
     };
     reader.readAsDataURL(file);
@@ -489,7 +512,7 @@ export default function WhatsAppSimulator({
             placeholder="Simulated voice transcript (leave empty for unclear audio fallback)"
             style={{ width: '100%', marginBottom: '0.4rem', padding: '0.35rem 0.5rem', border: '1px solid var(--border)', borderRadius: 6 }}
           />
-          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginBottom: '0.4rem' }}>
             <button
               type="button"
               className="btn btn-primary btn-xs"
@@ -508,6 +531,10 @@ export default function WhatsAppSimulator({
               Test Unclear Audio Fallback
             </button>
           </div>
+          <label style={{ display: 'block', fontSize: '0.72rem', color: 'var(--muted)' }}>
+            Upload local audio (.ogg/.mp3/.wav for Live Whisper/Gemini transcription):
+            <input type="file" accept="audio/*" onChange={handleLocalAudioPick} style={{ fontSize: '0.74rem', display: 'block', marginTop: '0.2rem' }} />
+          </label>
         </div>
       )}
 
@@ -523,9 +550,15 @@ export default function WhatsAppSimulator({
             <button
               type="button"
               className="btn btn-outline btn-xs"
-              onClick={() => sendMediaPayload({ media_type: 'image', media_label: 'Easypaisa Payment Receipt.jpg', caption: 'Paid advance transfer screenshot' })}
+              onClick={() =>
+                sendMediaPayload({
+                  media_type: 'image',
+                  media_label: 'Easypaisa Receipt TID-849201.jpg',
+                  caption: 'Paid Rs 500 advance transfer screenshot TID-849201',
+                })
+              }
             >
-              Payment Receipt
+              Payment Receipt (OCR Auto-Match)
             </button>
             <button
               type="button"

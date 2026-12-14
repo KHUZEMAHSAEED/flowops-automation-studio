@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { apiGet, formatMoney } from '../api.js';
 
-export default function AnalyticsPage({ refreshKey, onNavigate }) {
+export default function AnalyticsPage({ refreshKey, onNavigate, onToast }) {
   const [data, setData] = useState(null);
+  const [usage, setUsage] = useState(null);
 
   useEffect(() => {
-    apiGet('/api/analytics/overview').then(setData).catch(console.error);
+    Promise.all([apiGet('/api/analytics/overview'), apiGet('/api/billing/usage')])
+      .then(([ov, usg]) => {
+        setData(ov);
+        setUsage(usg.usage);
+      })
+      .catch(console.error);
   }, [refreshKey]);
 
   if (!data) {
@@ -170,7 +176,7 @@ export default function AnalyticsPage({ refreshKey, onNavigate }) {
         </div>
       </div>
 
-      <div className="card">
+      <div className="card" style={{ marginBottom: '1rem' }}>
         <div className="card-header">
           <h2 className="card-title">Per-Niche Performance Breakdown</h2>
           <span className="badge badge-info">Live SQLite Metrics</span>
@@ -200,6 +206,72 @@ export default function AnalyticsPage({ refreshKey, onNavigate }) {
           </table>
         </div>
       </div>
+
+      {usage && (
+        <div className="card" style={{ borderLeft: '4px solid var(--primary)' }}>
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Client Usage Metering &amp; Monthly Retainer Value Report</h2>
+              <span className="muted" style={{ fontSize: '0.8rem' }}>
+                {usage.plan_name} · Automated consumption &amp; ROI proof to retain monthly agency clients
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <span className="badge badge-success">{usage.roi_multiple}x Retainer ROI</span>
+              <button
+                type="button"
+                className="btn btn-outline btn-xs"
+                onClick={() => {
+                  const summary = [
+                    `FlowOps Monthly Client Value Report (${usage.currency})`,
+                    `Plan: ${usage.plan_name} (${usage.quota_used_pct}% of ${usage.quota_limit} msg quota used)`,
+                    `Automated Bot Replies: ${usage.bot_messages_sent} (${usage.inbound_webhooks} inbound webhooks)`,
+                    `KB Lookups: ${usage.kb_hits} | Google Syncs: ${usage.google_syncs} | Payment Links: ${usage.payment_links_created}`,
+                    `Team Hours Saved: ${usage.hours_saved} hrs/mo`,
+                    `Monthly Retainer: ${formatMoney(usage.monthly_retainer, usage.currency)}`,
+                    `Total Measurable Value Delivered: ${formatMoney(usage.total_roi_value, usage.currency)} (${usage.roi_multiple}x ROI)`,
+                  ].join('\n');
+                  navigator.clipboard.writeText(summary).then(() => {
+                    if (onToast) onToast('Monthly retainer value report copied!');
+                  });
+                }}
+              >
+                Copy Value Report
+              </button>
+              <button type="button" className="btn btn-primary btn-xs" onClick={() => window.print()}>
+                Print / Save PDF
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem' }}>
+            <div className="kpi-card">
+              <div className="kpi-label">Automated Bot Replies</div>
+              <div className="kpi-val">{usage.bot_messages_sent}</div>
+              <div className="muted" style={{ fontSize: '0.73rem' }}>
+                {usage.quota_used_pct}% of {usage.quota_limit.toLocaleString()} quota
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Webhook &amp; Sync Runs</div>
+              <div className="kpi-val">{usage.inbound_webhooks + usage.google_syncs}</div>
+              <div className="muted" style={{ fontSize: '0.73rem' }}>
+                {usage.google_syncs} Google Sheet/Cal · {usage.kb_hits} KB hits
+              </div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Manual Staff Hours Saved</div>
+              <div className="kpi-val" style={{ color: 'var(--primary)' }}>{usage.hours_saved}h</div>
+              <div className="muted" style={{ fontSize: '0.73rem' }}>~4 mins saved per automation</div>
+            </div>
+            <div className="kpi-card">
+              <div className="kpi-label">Value vs {formatMoney(usage.monthly_retainer, usage.currency)} Fee</div>
+              <div className="kpi-val" style={{ color: '#16a34a' }}>{formatMoney(usage.total_roi_value, usage.currency)}</div>
+              <div className="muted" style={{ fontSize: '0.73rem' }}>{usage.roi_multiple}x return on retainer</div>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

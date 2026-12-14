@@ -108,11 +108,18 @@ function randomInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-export async function callLiveLlm(systemPrompt, userPrompt) {
+function getActiveAiCredentials() {
   const provider = getSetting('ai_provider', 'demo');
   const envKey = provider === 'gemini' ? process.env.GEMINI_API_KEY : provider === 'openai' ? process.env.OPENAI_API_KEY : '';
   const apiKey = (getSecretSetting('ai_api_key', '') || envKey || '').trim();
   if (provider === 'demo' || !apiKey) return null;
+  return { provider, apiKey };
+}
+
+export async function callLiveLlm(systemPrompt, userPrompt) {
+  const creds = getActiveAiCredentials();
+  if (!creds) return null;
+  const { provider, apiKey } = creds;
 
   try {
     if (provider === 'gemini') {
@@ -1867,11 +1874,141 @@ export function dispatchFollowupStep(seqCode) {
 }
 
 /* =========================================================================
-   VOICE NOTE & IMAGE ATTACHMENT SIMULATOR ENGINE
+   VOICE NOTE & IMAGE ATTACHMENT SIMULATOR ENGINE (LIVE VISION/WHISPER + OFFLINE OCR)
    ========================================================================= */
+
+async function transcribeLiveAudio(audioBase64, mimeType = 'audio/ogg') {
+  const creds = getActiveAiCredentials();
+  const cleanB64 = String(audioBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+  if (!creds || !cleanB64) return null;
+
+  try {
+    if (creds.provider === 'gemini') {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(creds.apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: mimeType || 'audio/ogg', data: cleanB64 } },
+                { text: 'Transcribe this WhatsApp voice note concisely in English or Roman Urdu. Output only the spoken transcript.' },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 200 },
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+    }
+
+    if (creds.provider === 'openai') {
+      const buf = Buffer.from(cleanB64, 'base64');
+      const ext = mimeType.includes('mpeg') || mimeType.includes('mp3') ? 'mp3' : mimeType.includes('wav') ? 'wav' : 'ogg';
+      const fd = new FormData();
+      fd.append('file', new Blob([buf], { type: mimeType || 'audio/ogg' }), `voice.${ext}`);
+      fd.append('model', 'whisper-1');
+      const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${creds.apiKey}` },
+        body: fd,
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.text?.trim() || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function analyzeLiveImageOcr(imageBase64, mimeType = 'image/jpeg') {
+  const creds = getActiveAiCredentials();
+  const cleanB64 = String(imageBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+  if (!creds || !cleanB64) return null;
+
+  const instruction =
+    'Inspect this WhatsApp image and return ONLY strict JSON with keys: {"category":"payment_receipt"|"medical_prescription"|"complaint"|"general","extracted_amount":number|null,"reference_id":string|null,"summary":string}.';
+
+  try {
+    let raw = null;
+    if (creds.provider === 'gemini') {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(creds.apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType: mimeType || 'image/jpeg', data: cleanB64 } },
+                { text: instruction },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 220 },
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || null;
+      }
+    } else if (creds.provider === 'openai') {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.apiKey}` },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: instruction },
+                { type: 'image_url', image_url: { url: `data:${mimeType || 'image/jpeg'};base64,${cleanB64}` } },
+              ],
+            },
+          ],
+          temperature: 0.1,
+          max_tokens: 220,
+        }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        raw = data?.choices?.[0]?.message?.content || null;
+      }
+    }
+
+    if (!raw) return null;
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    return JSON.parse(match[0]);
+  } catch {
+    return null;
+  }
+}
+
+function extractReceiptMetadata(text) {
+  const raw = String(text || '');
+  const tidMatch = raw.match(/\b(?:tid|trx|ref|tx)[-:#\s]*([a-z0-9-]{4,20})/i);
+  const amtMatch = raw.match(/(?:rs\.?|pkr|usd|\$|amount[:\s]*)\s*(\d{2,7}(?:,\d{3})*)/i);
+  const tid = tidMatch ? tidMatch[0].replace(/^[^A-Za-z0-9]+/, '').trim().toUpperCase() : '';
+  const parsedAmount = amtMatch ? Number(String(amtMatch[1]).replace(/,/g, '')) : null;
+  return { tid, parsed_amount: Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : null };
+}
 
 export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const langMode = getSetting('lang_mode', 'en');
   const mkt = effectiveMarketConfig();
   const mediaType = mediaPayload.media_type === 'image' ? 'image' : 'audio';
@@ -1879,8 +2016,21 @@ export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
   const label = String(
     mediaPayload.media_label || (mediaType === 'audio' ? `WhatsApp Voice Note (${duration})` : 'Uploaded Photo')
   ).trim();
-  const transcript = String(mediaPayload.transcript || mediaPayload.caption || '').trim();
+  const audioBase64 = String(mediaPayload.audio_base64 || '').trim();
+  const imageBase64 = String(mediaPayload.image_base64 || '').trim();
+  const mimeType = String(mediaPayload.mime_type || '').trim();
+  let transcript = String(mediaPayload.transcript || mediaPayload.caption || '').trim();
   const previewUrl = String(mediaPayload.preview_url || '').trim();
+
+  if (mediaType === 'audio' && !transcript && audioBase64) {
+    const aiTranscript = await transcribeLiveAudio(audioBase64, mimeType || 'audio/ogg');
+    if (aiTranscript) transcript = aiTranscript;
+  }
+
+  let liveOcr = null;
+  if (mediaType === 'image' && imageBase64) {
+    liveOcr = await analyzeLiveImageOcr(imageBase64, mimeType || 'image/jpeg');
+  }
 
   const pick = (en, ur, urScript) => (langMode === 'ur-script' ? urScript : langMode === 'ur' ? ur : en);
 
@@ -1979,9 +2129,14 @@ export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
     return { status, reply, media_handled: 'audio_transcribed' };
   }
 
-  // Image attachment handling
-  const combined = `${label} ${transcript}`.toLowerCase();
-  if (containsAny(combined, ['prescription', 'dawai', 'medicine', 'x-ray', 'xray', 'lab report', 'injury', 'rash', 'wound'])) {
+  // Image attachment handling (Live Vision AI OCR + Deterministic Receipt Parser)
+  const combined = `${label} ${transcript} ${liveOcr?.summary || ''}`.toLowerCase();
+  const receiptMeta = extractReceiptMetadata(`${label} ${transcript} ${liveOcr?.summary || ''} ${liveOcr?.reference_id || ''}`);
+  const tid = liveOcr?.reference_id || receiptMeta.tid;
+  const parsedAmount = Number(liveOcr?.extracted_amount || receiptMeta.parsed_amount || 0) || null;
+  const ocrMode = liveOcr ? 'live_vision' : 'offline_ocr';
+
+  if (liveOcr?.category === 'medical_prescription' || containsAny(combined, ['prescription', 'dawai', 'medicine', 'x-ray', 'xray', 'lab report', 'injury', 'rash', 'wound'])) {
     if (niche === 'clinic') {
       db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE workspace_id = ? AND thread_id = ?').run(nowStamp(), currentWorkspaceId(), threadId);
     }
@@ -2006,22 +2161,55 @@ export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
       message: `Customer sent medical image (${label}). Escalated for clinical review.`,
       metadata: { thread_id: threadId, label },
     });
-  } else if (containsAny(combined, ['payment', 'easypaisa', 'jazzcash', 'sadapay', 'raast', 'receipt', 'slip', 'bank', 'transfer', 'paid'])) {
+  } else if (liveOcr?.category === 'payment_receipt' || containsAny(combined, ['payment', 'easypaisa', 'jazzcash', 'sadapay', 'raast', 'receipt', 'slip', 'bank', 'transfer', 'paid'])) {
+    const pendingLink = plain(
+      db
+        .prepare("SELECT * FROM payment_links WHERE workspace_id = ? AND status = 'Pending' AND (thread_id = ? OR niche = ?) ORDER BY (thread_id = ?) DESC, id DESC LIMIT 1")
+        .get(wsId, threadId, niche, threadId)
+    );
+    let matchedLinkCode = '';
+    if (pendingLink && (tid || parsedAmount || liveOcr?.category === 'payment_receipt')) {
+      markPaymentLinkPaid(pendingLink.link_code, 'receipt_ocr');
+      matchedLinkCode = pendingLink.link_code;
+    }
+
+    const ocrBits = [
+      tid ? `TID: **${tid}**` : null,
+      parsedAmount ? `Amount: **${formatMoney(parsedAmount, mkt.currency)}**` : null,
+      matchedLinkCode ? `Auto-Verified Link **#${matchedLinkCode}**` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     reply = pick(
-      `Payment proof received (**${label}**)! I've attached this transfer screenshot to **#${threadId}** and notified our accounts desk to verify & fast-track your confirmation.`,
-      `Shukriya! Aap ki payment slip (**${label}**) **#${threadId}** ke sath attach ho gayi hai. Accounts team verify kar ke foran confirm kar rahi hai!`,
-      `شکریہ! آپ کی ادائیگی کی رسید (**${label}**) **#${threadId}** کے ساتھ منسلک کر دی گئی ہے۔ اکاؤنٹس ٹیم تصدیق کر کے جلد کنفرم کرے گی۔`
+      `Payment proof parsed (**${label}**)! ${ocrBits ? `OCR extracted: ${ocrBits}. ` : ''}Attached to **#${threadId}**${matchedLinkCode ? ' and marked deposit as Paid automatically!' : ' and queued for instant accounts verification.'}`,
+      `Shukriya! Aap ki payment slip (**${label}**) parse ho gayi hai${ocrBits ? ` (${ocrBits})` : ''}. **#${threadId}** ke sath attach${matchedLinkCode ? ' aur auto-verify' : ''} ho gayi hai!`,
+      `شکریہ! آپ کی ادائیگی کی رسید (**${label}**) اسکین اور **#${threadId}** کے ساتھ منسلک کر دی گئی ہے${matchedLinkCode ? ' اور ڈپازٹ خودکار طور پر کنفرم ہو گیا ہے' : ''}۔`
     );
     meta = {
       card: {
         type: 'media_ack',
         media_type: 'image',
-        status: 'Payment Receipt Queued for Verification',
+        status: matchedLinkCode ? `Receipt Verified · #${matchedLinkCode} Paid` : 'Payment Receipt OCR Parsed',
         label,
+        detail: [tid ? `Ref: ${tid}` : null, parsedAmount ? `Amt: ${formatMoney(parsedAmount, mkt.currency)}` : null, ocrMode === 'live_vision' ? 'Live Vision AI' : 'Offline OCR']
+          .filter(Boolean)
+          .join(' · '),
+        tid,
+        parsed_amount: parsedAmount,
+        matched_link_code: matchedLinkCode,
+        ocr_mode: ocrMode,
       },
     };
-    logWebhook(niche, 'payment.screenshot_attached', 'inbound', { thread_id: threadId, label });
-  } else if (containsAny(combined, ['damaged', 'broken', 'wrong', 'defect', 'complaint'])) {
+    logWebhook(niche, 'payment.screenshot_ocr_parsed', 'inbound', {
+      thread_id: threadId,
+      label,
+      tid,
+      parsed_amount: parsedAmount,
+      matched_link_code: matchedLinkCode,
+      ocr_mode: ocrMode,
+    });
+  } else if (liveOcr?.category === 'complaint' || containsAny(combined, ['damaged', 'broken', 'wrong', 'defect', 'complaint'])) {
     status = 'human_handoff';
     reply = pick(
       `I'm really sorry to see this issue in your photo (**${label}**)! I've escalated **#${threadId}** straight to a senior support manager for priority exchange/resolution.`,
