@@ -10,6 +10,43 @@ import {
   plainAll,
   tomorrowDate,
 } from './db.js';
+import { searchKnowledgeBase } from './kb.js';
+
+async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt) {
+  const hits = searchKnowledgeBase(niche, queryText, 2);
+  if (hits.length > 0 && hits[0].score >= 0.45) {
+    const context = hits.map((h) => `[${h.title}]\n${h.snippet}`).join('\n\n');
+    const llmReply = await callLiveLlm(
+      `${baseSystemPrompt}\nUse ONLY the verified Knowledge Base context below:\n${context}`,
+      queryText
+    );
+    const reply =
+      llmReply ||
+      (isUr
+        ? `**${hits[0].title}** ke mutabiq:\n${hits[0].snippet}`
+        : `From **${hits[0].title}**:\n${hits[0].snippet}`);
+    logWebhook(niche, 'kb.bm25_retrieved', 'outbound', {
+      query: queryText,
+      doc_code: hits[0].doc_code,
+      title: hits[0].title,
+      bm25_score: hits[0].score,
+    });
+    return {
+      reply,
+      meta: {
+        card: {
+          type: 'kb_answer',
+          doc_code: hits[0].doc_code,
+          title: hits[0].title,
+          score: hits[0].score,
+          snippet: hits[0].snippet,
+        },
+      },
+    };
+  }
+  const llmReply = await callLiveLlm(baseSystemPrompt, queryText);
+  return llmReply ? { reply: llmReply, meta: {} } : null;
+}
 
 function containsAny(haystack, needles) {
   const lower = String(haystack || '').toLowerCase();
@@ -182,7 +219,10 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
       order_code: orderCode,
       reason: 'Customer requested human / escalated',
     });
-  } else if (containsAny(displayText, ['track', 'where', 'parcel', 'status', 'kahan', 'dispatch', 'courier'])) {
+  } else if (
+    containsAny(displayText, ['track', 'where', 'parcel', 'status', 'kahan', 'dispatch', 'courier']) &&
+    !containsAny(displayText, ['open parcel', 'exchange', 'policy', 'refund'])
+  ) {
     reply = isUr
       ? `Order **#${orderCode}** ki live tracking detail:\n• Item: ${order.product_name}\n• Status: **${order.status}**`
       : `Here is your live tracking update for **#${orderCode}**:\n• Item: ${order.product_name}\n• Status: **${order.status}**\n• Destination: ${order.city}`;
@@ -217,8 +257,8 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
       'size',
       'delivery',
       'charges',
-      'return',
-    ])
+    ]) &&
+    !containsAny(displayText, ['open parcel', 'exchange', 'policy', 'refund'])
   ) {
     const products = plainAll(db.prepare('SELECT * FROM cod_products').all());
     const lowerText = displayText.toLowerCase();
@@ -252,12 +292,15 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
   } else {
     const products = plainAll(db.prepare('SELECT name, price_pk, price_intl, highlights FROM cod_products').all());
     const sys = `You are a concise WhatsApp e-commerce assistant for ${mkt.cod_store_name} (Currency: ${mkt.currency}, Language style: ${isUr ? 'Roman Urdu' : 'English'}). Only quote prices from: ${JSON.stringify(products)}. Order: #${orderCode} (${order.product_name}, status: ${order.status}). Under 70 words.`;
-    const llmReply = await callLiveLlm(sys, displayText);
-    reply =
-      llmReply ||
-      (isUr
+    const kb = await answerFromKnowledgeBase('cod', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    } else {
+      reply = isUr
         ? `**${mkt.cod_store_name}** par message karne ka shukriya! Order **#${orderCode}** (${order.status}) ke liye aap **price**, **delivery charges**, **parcel tracking** pooch sakte hain ya **Talk to Human** likh sakte hain.`
-        : `Thanks for messaging **${mkt.cod_store_name}**! For order **#${orderCode}** (${order.status}), you can ask me about **product prices**, **delivery times**, **parcel tracking**, or tap **Talk to Human** if you need support.`);
+        : `Thanks for messaging **${mkt.cod_store_name}**! For order **#${orderCode}** (${order.status}), you can ask me about **product prices**, **delivery times**, **parcel tracking**, or tap **Talk to Human** if you need support.`;
+    }
     if (order.status === 'Pending Confirmation') {
       buttons = [
         { id: `confirm_order:${orderCode}`, label: 'Confirm Order' },
@@ -514,12 +557,15 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     }
   } else {
     const sys = `You are a polite WhatsApp clinic receptionist for ${mkt.clinic_name} (${mkt.clinic_hours}, ${mkt.clinic_address}). Language style: ${isUr ? 'Roman Urdu' : 'English'}. Verified treatments: ${JSON.stringify(services)}. Currency: ${mkt.currency}. Never give medical advice. Under 65 words.`;
-    const llmReply = await callLiveLlm(sys, displayText);
-    reply =
-      llmReply ||
-      (isUr
+    const kb = await answerFromKnowledgeBase('clinic', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    } else {
+      reply = isUr
         ? `**${mkt.clinic_name}** par message karne ka shukriya! Main aap ko treatment fees, kal ke available slots, ya clinic ki location share kar sakti hoon.`
-        : `Thanks for reaching out to **${mkt.clinic_name}**! I can help you check treatment fees, view open slots for tomorrow, or share our Google Maps location.`);
+        : `Thanks for reaching out to **${mkt.clinic_name}**! I can help you check treatment fees, view open slots for tomorrow, or share our Google Maps location.`;
+    }
     buttons = [
       { id: 'clinic_book', label: 'Book Appointment' },
       { id: 'clinic_prices', label: 'View Treatment Fees' },
@@ -850,6 +896,13 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
       ];
       logWebhook('realestate', 'realestate.property_matched', 'outbound', { lead_code: leadCode, prop_code: prop.prop_code });
     }
+  } else if (!buttonId && (searchKnowledgeBase('realestate', displayText, 1)[0]?.score || 0) >= 0.45) {
+    const sys = `You are a concise WhatsApp real estate assistant for ${mkt.re_agency_name} (Currency: ${mkt.currency}, Language: ${isUr ? 'Roman Urdu' : 'English'}).`;
+    const kb = await answerFromKnowledgeBase('realestate', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    }
   } else if (!lead.intent_answer) {
     const intentMap = {
       're_intent:buy': 'Buy Home / Apartment',
@@ -946,12 +999,15 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
   } else {
     const prop = matchRealEstateProperty(displayText, properties, lead.property_code);
     const sys = `You are a concise WhatsApp real estate assistant for ${mkt.re_agency_name} (Currency: ${mkt.currency}, Language: ${isUr ? 'Roman Urdu' : 'English'}). Top listings: ${JSON.stringify(properties)}. Lead status: ${lead.status}. Under 65 words.`;
-    const llmReply = await callLiveLlm(sys, displayText);
-    reply =
-      llmReply ||
-      (isUr
+    const kb = await answerFromKnowledgeBase('realestate', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    } else {
+      reply = isUr
         ? `Lead **#${leadCode}** (${lead.score}/100 — ${lead.tier}) abhi **${lead.status}** par hai. Kya aap koi aur property dekhna ya viewing book karna chahte hain?`
-        : `Lead **#${leadCode}** (${lead.score}/100 — ${lead.tier}) is currently **${lead.status}**. Would you like to tour ${prop?.title || 'this property'}?`);
+        : `Lead **#${leadCode}** (${lead.score}/100 — ${lead.tier}) is currently **${lead.status}**. Would you like to tour ${prop?.title || 'this property'}?`;
+    }
     if (prop && lead.status !== 'Hot - Viewing Booked') {
       buttons = [{ id: `re_book_viewing:${prop.prop_code}`, label: 'Book Property Viewing' }];
     }
@@ -959,4 +1015,563 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
 
   addMessage('realestate', leadCode, 'bot', reply, buttons, meta);
   return { status: 'ok', reply };
+}
+
+function filterOpenSlots(allSlots, takenValues) {
+  const taken = new Set(takenValues);
+  return allSlots.filter((s) => !taken.has(s));
+}
+
+/* =========================================================================
+   NICHE 5: RESTAURANT & CLOUD KITCHEN ORDERS ENGINE
+   ========================================================================= */
+
+export async function handleRestaurantMessage(orderCode, text = '', buttonId = '') {
+  const db = getDb();
+  const mode = getSetting('market_mode', 'pk');
+  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const mkt = effectiveMarketConfig();
+
+  const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(orderCode));
+  if (!order) return { error: 'Restaurant order thread not found' };
+
+  const displayText = text.trim() || buttonId;
+  addMessage('restaurant', orderCode, 'customer', displayText, [], buttonId ? { button: buttonId } : {});
+
+  if (Number(order.bot_paused) === 1 && !buttonId) {
+    logWebhook('restaurant', 'whatsapp.kitchen.human_queue', 'inbound', { order_code: orderCode, message: displayText });
+    return { status: 'queued_for_human' };
+  }
+
+  const menu = plainAll(db.prepare('SELECT * FROM restaurant_menu ORDER BY id ASC').all());
+  let reply = '';
+  let buttons = [];
+  let meta = {};
+
+  if (containsAny(displayText, ['human', 'manager', 'staff', 'complain', 'baat']) && !buttonId) {
+    db.prepare("UPDATE restaurant_orders SET bot_paused = 1, status = 'Human Handoff' WHERE order_code = ?").run(orderCode);
+    reply = isUr
+      ? `Maine automated bot pause kar diya hai. **${mkt.rest_name}** ke shift manager **#${orderCode}** par abhi aap se rabta kar rahe hain.`
+      : `I've paused automation and alerted the shift manager at **${mkt.rest_name}** to handle **#${orderCode}** directly.`;
+    logWebhook('restaurant', 'restaurant.human_handoff', 'outbound', { order_code: orderCode });
+  } else if (buttonId.startsWith('food_add:')) {
+    const itemCode = buttonId.slice('food_add:'.length);
+    const item = menu.find((m) => m.item_code === itemCode) || menu[0];
+    const price = mode === 'pk' ? item.price_pk : item.price_intl;
+    db.prepare("UPDATE restaurant_orders SET items_summary = ?, amount = ?, status = 'Choosing Delivery' WHERE order_code = ?").run(
+      item.name,
+      price,
+      orderCode
+    );
+    reply = isUr
+      ? `**${item.name}** (${formatMoney(price, mkt.currency)}) add ho gaya! Kya aap **Delivery** chahte hain ya **Self Pickup**?`
+      : `Added **${item.name}** (${formatMoney(price, mkt.currency)})! Would you like **Delivery** or **Self Pickup**?`;
+    buttons = [
+      { id: 'food_type:Delivery', label: `Delivery (${mkt.rest_delivery_eta})` },
+      { id: 'food_type:Pickup', label: 'Self Pickup (20 mins)' },
+    ];
+    logWebhook('restaurant', 'restaurant.item_selected', 'inbound', { order_code: orderCode, item: item.name, price });
+  } else if (buttonId.startsWith('food_type:')) {
+    const orderType = buttonId.slice('food_type:'.length);
+    const eta = orderType === 'Pickup' ? '20 mins' : mkt.rest_delivery_eta;
+    db.prepare('UPDATE restaurant_orders SET order_type = ?, prep_eta = ? WHERE order_code = ?').run(orderType, eta, orderCode);
+    reply = isUr
+      ? `Great (**${orderType}** — ${eta})! Payment kaise kareinge?`
+      : `Great (**${orderType}** — ${eta})! How would you like to pay?`;
+    buttons = [
+      { id: 'food_pay:Cash on Delivery', label: orderType === 'Pickup' ? 'Cash on Pickup' : 'Cash on Delivery' },
+      { id: 'food_pay:Online / Card', label: mode === 'pk' ? 'JazzCash / Card' : 'Apple Pay / Card' },
+    ];
+  } else if (buttonId.startsWith('food_pay:')) {
+    const payMethod = buttonId.slice('food_pay:'.length);
+    db.prepare("UPDATE restaurant_orders SET payment_method = ?, status = 'Preparing' WHERE order_code = ?").run(payMethod, orderCode);
+    const fresh = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(orderCode));
+    reply = isUr
+      ? `Order **#${orderCode}** kitchen mein bhej diya gaya hai (${payMethod})! Zero aggregator commission — seedha fresh tayyari shuru.`
+      : `Order **#${orderCode}** sent straight to the kitchen (${payMethod})! Fresh preparation has started.`;
+    meta = {
+      card: {
+        type: 'food_order',
+        order_code: orderCode,
+        items: fresh.items_summary,
+        order_type: fresh.order_type,
+        total: formatMoney(fresh.amount, fresh.currency),
+        eta: fresh.prep_eta,
+        status: 'Preparing',
+      },
+    };
+    logWebhook('restaurant', 'restaurant.kitchen_ticket.created', 'outbound', {
+      order_code: orderCode,
+      items: fresh.items_summary,
+      payment_method: payMethod,
+      amount: fresh.amount,
+    });
+  } else if (containsAny(displayText, ['track', 'status', 'kahan', 'rider', 'ready', 'eta'])) {
+    reply = isUr
+      ? `Order **#${orderCode}** ka live kitchen status: **${order.status}** (ETA: ${order.prep_eta}).`
+      : `Live status for **#${orderCode}**: **${order.status}** (ETA: ${order.prep_eta}).`;
+    meta = {
+      card: {
+        type: 'food_order',
+        order_code: orderCode,
+        items: order.items_summary || menu[0].name,
+        order_type: order.order_type,
+        total: formatMoney(order.amount || (mode === 'pk' ? menu[0].price_pk : menu[0].price_intl), order.currency),
+        eta: order.prep_eta,
+        status: order.status,
+      },
+    };
+  } else if (containsAny(displayText, ['menu', 'deal', 'biryani', 'burger', 'handi', 'shawarma', 'price', 'kitne', 'kya hai', 'order', 'food'])) {
+    const lower = displayText.toLowerCase();
+    const matched = menu.find((m) => m.name.toLowerCase().split(' ').some((w) => w.length >= 4 && lower.includes(w)));
+    if (matched) {
+      const price = mode === 'pk' ? matched.price_pk : matched.price_intl;
+      reply = isUr
+        ? `**${matched.name}** — **${formatMoney(price, mkt.currency)}**\n• Tafseel: ${matched.notes}\n• Prep time: ${matched.prep_mins} mins\n\nOrder karne ke liye button dabain:`
+        : `**${matched.name}** — **${formatMoney(price, mkt.currency)}**\n• Includes: ${matched.notes}\n• Prep time: ${matched.prep_mins} mins\n\nTap below to add to your direct order:`;
+      buttons = [{ id: `food_add:${matched.item_code}`, label: `Order ${matched.name}` }];
+    } else {
+      const lines = [isUr ? `**${mkt.rest_name}** ka aaj ka direct-order menu:` : `Today's direct-order menu at **${mkt.rest_name}**:`];
+      for (const m of menu) {
+        const price = mode === 'pk' ? m.price_pk : m.price_intl;
+        lines.push(`• **${m.name}** — ${formatMoney(price, mkt.currency)} (${m.notes})`);
+      }
+      reply = lines.join('\n');
+      buttons = menu.slice(0, 3).map((m) => ({ id: `food_add:${m.item_code}`, label: m.name }));
+    }
+    logWebhook('restaurant', 'restaurant.menu_shared', 'outbound', { order_code: orderCode, item: matched?.name || 'Full Menu' });
+  } else {
+    const sys = `You are a friendly WhatsApp food-ordering assistant for ${mkt.rest_name} (Currency: ${mkt.currency}, Language: ${isUr ? 'Roman Urdu' : 'English'}). Menu: ${JSON.stringify(menu)}. Under 65 words.`;
+    const kb = await answerFromKnowledgeBase('restaurant', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    } else {
+      reply = isUr
+        ? `**${mkt.rest_name}** par message ka shukriya! Menu dekhne ya order place karne ke liye neeche items select karein:`
+        : `Thanks for messaging **${mkt.rest_name}**! Pick a dish below to place a direct order with zero platform fees:`;
+    }
+    buttons = menu.slice(0, 3).map((m) => ({ id: `food_add:${m.item_code}`, label: m.name }));
+  }
+
+  addMessage('restaurant', orderCode, 'bot', reply, buttons, meta);
+  return { status: 'ok', reply };
+}
+
+/* =========================================================================
+   NICHE 6: SALON & SPA BOOKING ENGINE
+   ========================================================================= */
+
+export function salonAvailableSlots(date) {
+  const allSlots = ['11:00 AM', '12:00 PM', '02:00 PM', '03:30 PM', '05:00 PM', '07:00 PM'];
+  const taken = getDb()
+    .prepare("SELECT appt_time FROM salon_bookings WHERE appt_date = ? AND status NOT IN ('Cancelled', 'Rescheduled')")
+    .all(date)
+    .map((r) => r.appt_time);
+  return filterOpenSlots(allSlots, taken);
+}
+
+export async function handleSalonMessage(threadId, text = '', buttonId = '') {
+  const db = getDb();
+  const mode = getSetting('market_mode', 'pk');
+  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const mkt = effectiveMarketConfig();
+  const tomorrow = tomorrowDate();
+
+  let thread = plain(db.prepare('SELECT * FROM salon_threads WHERE thread_id = ?').get(threadId));
+  if (!thread) {
+    db.prepare('INSERT INTO salon_threads (thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+      threadId,
+      'Walk-In Client',
+      mkt.phone_placeholder,
+      'idle',
+      nowStamp()
+    );
+    thread = plain(db.prepare('SELECT * FROM salon_threads WHERE thread_id = ?').get(threadId));
+  }
+
+  const displayText = text.trim() || buttonId;
+  addMessage('salon', threadId, 'customer', displayText, [], buttonId ? { button: buttonId } : {});
+
+  if (Number(thread.bot_paused) === 1 && !buttonId) {
+    logWebhook('salon', 'whatsapp.salon.human_queue', 'inbound', { thread_id: threadId, message: displayText });
+    return { status: 'queued_for_human' };
+  }
+
+  const services = plainAll(db.prepare('SELECT * FROM salon_services ORDER BY id ASC').all());
+  let reply = '';
+  let buttons = [];
+  let meta = {};
+
+  if (containsAny(displayText, ['human', 'staff', 'stylist', 'reception', 'baat', 'manager']) && !buttonId) {
+    db.prepare('UPDATE salon_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+    reply = isUr
+      ? `Maine automated assistant pause kar diya hai. **${mkt.salon_name}** ki front desk coordinator abhi aap ko reply kareingi.`
+      : `I've paused automation and notified the front desk at **${mkt.salon_name}** to assist you directly.`;
+    logWebhook('salon', 'salon.human_handoff', 'outbound', { thread_id: threadId });
+  } else if (buttonId.startsWith('salon_confirm:')) {
+    const code = buttonId.slice('salon_confirm:'.length);
+    db.prepare("UPDATE salon_bookings SET status = 'Confirmed (Reminder)' WHERE booking_code = ?").run(code);
+    reply = isUr
+      ? `Shukriya! Aap ki salon appointment **#${code}** confirm ho gayi hai. Hum aap ka intezar kareinge!`
+      : `Confirmed! We look forward to welcoming you for appointment **#${code}** at ${mkt.salon_name}.`;
+    logWebhook('salon', 'salon.booking.confirmed', 'outbound', { booking_code: code });
+  } else if (buttonId.startsWith('salon_resched:')) {
+    const code = buttonId.slice('salon_resched:'.length);
+    const oldBooking = plain(db.prepare('SELECT * FROM salon_bookings WHERE booking_code = ?').get(code));
+    db.prepare("UPDATE salon_bookings SET status = 'Rescheduled' WHERE booking_code = ?").run(code);
+    if (oldBooking) {
+      db.prepare("UPDATE salon_threads SET pending_service = ?, state = 'pick_slot', updated_at = ? WHERE thread_id = ?").run(
+        oldBooking.service_name,
+        nowStamp(),
+        threadId
+      );
+    }
+    const slots = salonAvailableSlots(tomorrow);
+    reply = isUr
+      ? `Koi masla nahi! **${tomorrow}** ke liye naya available stylist slot chunein:`
+      : `No problem! Pick a new open slot for **${tomorrow}** (updating #${code}):`;
+    buttons = slots.slice(0, 4).map((slot) => ({ id: `salon_slot:${tomorrow}|${slot}`, label: `Tomorrow ${slot}` }));
+    logWebhook('salon', 'salon.reschedule_started', 'inbound', { booking_code: code });
+  } else if (buttonId.startsWith('salon_svc:')) {
+    const svcId = Number(buttonId.slice('salon_svc:'.length));
+    const svc = services.find((s) => Number(s.id) === svcId) || services[0];
+    const slots = salonAvailableSlots(tomorrow);
+    db.prepare("UPDATE salon_threads SET pending_service = ?, state = 'pick_slot', updated_at = ? WHERE thread_id = ?").run(
+      svc.name,
+      nowStamp(),
+      threadId
+    );
+    const price = mode === 'pk' ? svc.price_pk : svc.price_intl;
+    reply = isUr
+      ? `**${svc.name}** (${svc.stylist} — ${formatMoney(price, mkt.currency)}) ke liye **${tomorrow}** ke available slots:`
+      : `Available slots for **${svc.name}** with **${svc.stylist}** (${formatMoney(price, mkt.currency)}) on **${tomorrow}**:`;
+    buttons = slots.slice(0, 4).map((slot) => ({ id: `salon_slot:${tomorrow}|${slot}`, label: `Tomorrow ${slot}` }));
+    logWebhook('salon', 'salon.slots_checked', 'inbound', { service: svc.name, open_slots: slots });
+  } else if (buttonId.startsWith('salon_slot:')) {
+    const [date = tomorrow, time = '05:00 PM'] = buttonId.slice('salon_slot:'.length).split('|');
+    const svc = services.find((s) => s.name === thread.pending_service) || services[0];
+    const price = mode === 'pk' ? svc.price_pk : svc.price_intl;
+    const bookingCode = `SAL-${randomInt(410, 999)}`;
+
+    db.prepare(
+      'INSERT INTO salon_bookings (booking_code, client_name, phone, service_name, stylist, appt_date, appt_time, amount, currency, status, reminder_sent, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+    ).run(bookingCode, thread.client_name, thread.phone, svc.name, svc.stylist, date, time, price, mkt.currency, 'Booked', 'WhatsApp Booking Bot', nowStamp());
+    db.prepare("UPDATE salon_threads SET state = 'idle', pending_service = '', updated_at = ? WHERE thread_id = ?").run(nowStamp(), threadId);
+
+    reply = isUr
+      ? `Salon appointment **#${bookingCode} BOOK** ho gayi hai! 24 ghante pehle automatic reminder aa jayega.`
+      : `Your salon session **#${bookingCode}** is **BOOKED**! We'll send an automatic reminder 24h before your visit.`;
+    meta = {
+      card: {
+        type: 'salon_booking',
+        booking_code: bookingCode,
+        service: svc.name,
+        stylist: svc.stylist,
+        date,
+        time,
+        price: formatMoney(price, mkt.currency),
+      },
+    };
+    buttons = [
+      { id: `salon_confirm:${bookingCode}`, label: 'Confirm Visit' },
+      { id: `salon_resched:${bookingCode}`, label: 'Reschedule' },
+    ];
+    logWebhook('salon', 'salon.booking.created', 'outbound', { booking_code: bookingCode, service: svc.name, date, time });
+  } else if (
+    buttonId === 'salon_prices' ||
+    containsAny(displayText, ['price', 'fee', 'package', 'keratin', 'bridal', 'makeup', 'facial', 'mani', 'pedi', 'kitne', 'kya hai'])
+  ) {
+    const lower = displayText.toLowerCase();
+    const matched = services.find((s) => s.name.toLowerCase().split(' ').some((w) => w.length >= 4 && lower.includes(w)));
+    if (matched) {
+      const price = mode === 'pk' ? matched.price_pk : matched.price_intl;
+      reply = isUr
+        ? `**${matched.name}**\n• Stylist: ${matched.stylist}\n• Duration: ${matched.duration_mins} mins\n• Charges: **${formatMoney(price, mkt.currency)}**\n• Notes: ${matched.notes}`
+        : `**${matched.name}**\n• Stylist: ${matched.stylist}\n• Duration: ${matched.duration_mins} mins\n• Price: **${formatMoney(price, mkt.currency)}**\n• Includes: ${matched.notes}`;
+      buttons = [{ id: `salon_svc:${matched.id}`, label: `Book ${matched.name}` }];
+    } else {
+      const lines = [isUr ? `**${mkt.salon_name}** ke verified packages:` : `Popular services at **${mkt.salon_name}**:`];
+      for (const s of services) {
+        const price = mode === 'pk' ? s.price_pk : s.price_intl;
+        lines.push(`• **${s.name}** — ${formatMoney(price, mkt.currency)} (${s.stylist})`);
+      }
+      reply = lines.join('\n');
+      buttons = services.slice(0, 3).map((s) => ({ id: `salon_svc:${s.id}`, label: s.name }));
+    }
+    logWebhook('salon', 'salon.packages_shared', 'outbound', { service: matched?.name || 'All Packages' });
+  } else if (buttonId === 'salon_book' || containsAny(displayText, ['book', 'appointment', 'slot', 'tomorrow', 'kal', 'chahiye'])) {
+    reply = isUr ? 'Aap kis service ke liye slot book karna chahti hain?' : 'Which salon treatment would you like to book?';
+    buttons = services.slice(0, 4).map((s) => ({ id: `salon_svc:${s.id}`, label: s.name }));
+  } else {
+    const sys = `You are a polite WhatsApp booking assistant for ${mkt.salon_name} (${mkt.salon_hours}). Services: ${JSON.stringify(services)}. Currency: ${mkt.currency}. Language: ${isUr ? 'Roman Urdu' : 'English'}. Under 65 words.`;
+    const kb = await answerFromKnowledgeBase('salon', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    } else {
+      reply = isUr
+        ? `**${mkt.salon_name}** (${mkt.salon_hours}) mein khush amdeed! Packages dekhne ya slot book karne ke liye neeche option chunein:`
+        : `Welcome to **${mkt.salon_name}** (${mkt.salon_hours})! Choose an option below to check packages or reserve a slot:`;
+    }
+    buttons = [
+      { id: 'salon_book', label: 'Book Salon Appointment' },
+      { id: 'salon_prices', label: 'View Packages & Prices' },
+    ];
+  }
+
+  addMessage('salon', threadId, 'bot', reply, buttons, meta);
+  return { status: 'ok', reply };
+}
+
+/* =========================================================================
+   NICHE 7: SCHOOL ADMISSIONS INQUIRY ENGINE
+   ========================================================================= */
+
+export function schoolAvailableSlots(date) {
+  const allSlots = ['09:30 AM', '10:30 AM', '12:00 PM', '02:00 PM'];
+  const taken = getDb()
+    .prepare("SELECT tour_time FROM school_inquiries WHERE tour_date = ? AND status = 'Tour Booked'")
+    .all(date)
+    .map((r) => r.tour_time);
+  return filterOpenSlots(allSlots, taken);
+}
+
+export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '') {
+  const db = getDb();
+  const mode = getSetting('market_mode', 'pk');
+  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const mkt = effectiveMarketConfig();
+  const tomorrow = tomorrowDate();
+
+  const inq = plain(db.prepare('SELECT * FROM school_inquiries WHERE inquiry_code = ?').get(inquiryCode));
+  if (!inq) return { error: 'School inquiry thread not found' };
+
+  const displayText = text.trim() || buttonId;
+  addMessage('school', inquiryCode, 'customer', displayText, [], buttonId ? { button: buttonId } : {});
+
+  if (Number(inq.bot_paused) === 1 && !buttonId) {
+    logWebhook('school', 'whatsapp.admissions.human_queue', 'inbound', { inquiry_code: inquiryCode, message: displayText });
+    return { status: 'queued_for_human' };
+  }
+
+  const programs = plainAll(db.prepare('SELECT * FROM school_programs ORDER BY id ASC').all());
+  let reply = '';
+  let buttons = [];
+  let meta = {};
+
+  if (containsAny(displayText, ['principal', 'counselor', 'human', 'staff', 'call', 'baat']) && !buttonId) {
+    db.prepare("UPDATE school_inquiries SET bot_paused = 1, status = 'Human Handoff' WHERE inquiry_code = ?").run(inquiryCode);
+    reply = isUr
+      ? `Maine automated assistant pause kar diya hai. **${mkt.school_name}** ki Admissions Coordinator abhi aap ko call/WhatsApp kar rahi hain.`
+      : `I've paused automation and routed **#${inquiryCode}** to our Admissions Coordinator at **${mkt.school_name}** to call you shortly.`;
+    logWebhook('school', 'school.counselor_handoff', 'outbound', { inquiry_code: inquiryCode });
+  } else if (buttonId.startsWith('school_tour:')) {
+    const [date = tomorrow, time = '10:30 AM'] = buttonId.slice('school_tour:'.length).split('|');
+    const prog = programs.find((p) => p.grade_level === inq.grade_level) || programs[0];
+    const monthlyFee = formatMoney(mode === 'pk' ? prog.monthly_fee_pk : prog.monthly_fee_intl, mkt.currency);
+    const nextScore = Math.max(Number(inq.score || 0), 92);
+
+    db.prepare(
+      "UPDATE school_inquiries SET tour_date = ?, tour_time = ?, grade_level = ?, score = ?, tier = 'Hot', status = 'Tour Booked' WHERE inquiry_code = ?"
+    ).run(date, time, prog.grade_level, nextScore, inquiryCode);
+
+    reply = isUr
+      ? `Campus Tour & Assessment **BOOK** ho gaya hai! Please student ka birth certificate / last report card saath le aayein.`
+      : `Campus Tour & Entry Assessment **BOOKED**! Please bring the student's recent report card for our quick placement chat.`;
+    meta = {
+      card: {
+        type: 'admission',
+        inquiry_code: inquiryCode,
+        student_name: inq.student_name,
+        grade_level: prog.grade_level,
+        campus: inq.preferred_campus || mkt.school_campuses[0],
+        monthly_fee: monthlyFee,
+        tour_date: date,
+        tour_time: time,
+        transport: inq.transport_needed || 'Self Drop',
+      },
+    };
+    logWebhook('school', 'school.campus_tour.booked', 'outbound', {
+      inquiry_code: inquiryCode,
+      grade: prog.grade_level,
+      date,
+      time,
+    });
+  } else if (
+    containsAny(displayText, ['fee', 'tuition', 'transport', 'van', 'scholarship', 'seat', 'montessori', 'grade', 'o level', 'igcse', 'kitni']) &&
+    !buttonId
+  ) {
+    const lower = displayText.toLowerCase();
+    const matched = programs.find((p) => {
+      if (lower.includes('mont') && p.program_code === 'GR-MONT') return true;
+      if ((lower.includes('grade 1') || lower.includes('primary')) && p.program_code === 'GR-PRIM') return true;
+      if ((lower.includes('middle') || lower.includes('grade 6') || lower.includes('grade 7')) && p.program_code === 'GR-MIDD') return true;
+      if ((lower.includes('o level') || lower.includes('o-level') || lower.includes('igcse')) && p.program_code === 'GR-OLEV') return true;
+      return false;
+    });
+
+    if (matched) {
+      const mFee = formatMoney(mode === 'pk' ? matched.monthly_fee_pk : matched.monthly_fee_intl, mkt.currency);
+      const aFee = formatMoney(mode === 'pk' ? matched.admission_fee_pk : matched.admission_fee_intl, mkt.currency);
+      db.prepare("UPDATE school_inquiries SET grade_level = CASE WHEN grade_level = '' THEN ? ELSE grade_level END WHERE inquiry_code = ?").run(
+        matched.grade_level,
+        inquiryCode
+      );
+      reply = isUr
+        ? `**${matched.grade_level}** (${matched.age_range}):\n• Monthly Tuition: **${mFee}**\n• One-Time Admission: **${aFee}**\n• Khali Seats: **${matched.seats_left} seats remaining**\n• Van Transport: Available (${mkt.school_campuses[0]})\n\nCampus tour book karne ke liye neeche slot select karein:`
+        : `**${matched.grade_level}** (${matched.age_range}):\n• Monthly Tuition: **${mFee}**\n• Admission Fee: **${aFee}**\n• Availability: **${matched.seats_left} seats left**\n• Highlights: ${matched.highlights}\n\nWould you like to book a campus tour?`;
+      const slots = schoolAvailableSlots(tomorrow);
+      buttons = slots.slice(0, 3).map((slot) => ({ id: `school_tour:${tomorrow}|${slot}`, label: `Book Tour ${slot}` }));
+    } else {
+      const lines = [isUr ? `**${mkt.school_name}** ki fee structure:` : `Verified tuition schedule at **${mkt.school_name}**:`];
+      for (const p of programs) {
+        const mFee = formatMoney(mode === 'pk' ? p.monthly_fee_pk : p.monthly_fee_intl, mkt.currency);
+        lines.push(`• **${p.grade_level}** — ${mFee}/mo (${p.seats_left} seats left)`);
+      }
+      lines.push(isUr ? '\nSchool van transport aur merit scholarships (50% tak) available hain.' : '\nSchool van transport and merit scholarships (up to 50%) are available.');
+      reply = lines.join('\n');
+      buttons = programs.slice(0, 3).map((p) => ({ id: `school_grade:${p.program_code}`, label: p.grade_level }));
+    }
+    logWebhook('school', 'school.fee_faq_answered', 'outbound', { inquiry_code: inquiryCode, grade: matched?.grade_level || 'All Grades' });
+  } else if (!buttonId && (searchKnowledgeBase('school', displayText, 1)[0]?.score || 0) >= 0.45) {
+    const sys = `You are a polite school admissions counselor for ${mkt.school_name}. Programs: ${JSON.stringify(programs)}. Currency: ${mkt.currency}. Language: ${isUr ? 'Roman Urdu' : 'English'}.`;
+    const kb = await answerFromKnowledgeBase('school', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    }
+    if (!inq.grade_level) {
+      buttons = programs.slice(0, 3).map((p) => ({ id: `school_grade:${p.program_code}`, label: p.grade_level }));
+    }
+  } else if (!inq.grade_level || buttonId.startsWith('school_grade:')) {
+    const code = buttonId.startsWith('school_grade:') ? buttonId.slice('school_grade:'.length) : '';
+    const prog = programs.find((p) => p.program_code === code) || programs.find((p) => displayText.toLowerCase().includes(p.grade_level.toLowerCase().split(' ')[0])) || programs[0];
+    const mFee = formatMoney(mode === 'pk' ? prog.monthly_fee_pk : prog.monthly_fee_intl, mkt.currency);
+    const aFee = formatMoney(mode === 'pk' ? prog.admission_fee_pk : prog.admission_fee_intl, mkt.currency);
+
+    db.prepare('UPDATE school_inquiries SET grade_level = ? WHERE inquiry_code = ?').run(prog.grade_level, inquiryCode);
+    reply = isUr
+      ? `**${prog.grade_level}** (${prog.age_range}) — Monthly Fee: **${mFee}**, Admission: **${aFee}** (${prog.seats_left} seats baaqi hain).\n\nKya aap ko **School Van Transport** ki zaroorat hogi?`
+      : `**${prog.grade_level}** (${prog.age_range}) — Monthly Fee: **${mFee}**, Admission: **${aFee}** (${prog.seats_left} seats open).\n\nWill your child need **School Van Transport**?`;
+    buttons = [
+      { id: 'school_transport:Yes (School Van)', label: 'Yes — Need School Van' },
+      { id: 'school_transport:No (Self Drop)', label: 'No — Self Drop' },
+    ];
+    logWebhook('school', 'school.step1_grade_captured', 'inbound', { inquiry_code: inquiryCode, grade: prog.grade_level });
+  } else if (!inq.transport_needed || buttonId.startsWith('school_transport:')) {
+    const transport = buttonId.startsWith('school_transport:') ? buttonId.slice('school_transport:'.length) : displayText;
+    const score = 84;
+    const slots = schoolAvailableSlots(tomorrow);
+    db.prepare("UPDATE school_inquiries SET transport_needed = ?, score = ?, tier = 'Hot', status = 'Application Started' WHERE inquiry_code = ?").run(
+      transport,
+      score,
+      inquiryCode
+    );
+    reply = isUr
+      ? `Shukriya! Admission Priority Score: **${score}/100 (HIGH INTENT)**.\n\n**${tomorrow}** ke Campus Tour & Principal/Coordinator meeting slots:`
+      : `Thank you! Admission Priority Score: **${score}/100 (HIGH INTENT)**.\n\nPick an open **Campus Tour & Assessment** slot for **${tomorrow}**:`;
+    buttons = slots.slice(0, 3).map((slot) => ({ id: `school_tour:${tomorrow}|${slot}`, label: `Book Tour ${slot}` }));
+    logWebhook('school', 'school.step2_scored', 'outbound', { inquiry_code: inquiryCode, transport, score });
+  } else {
+    const sys = `You are a polite school admissions counselor for ${mkt.school_name}. Programs: ${JSON.stringify(programs)}. Currency: ${mkt.currency}. Language: ${isUr ? 'Roman Urdu' : 'English'}. Under 65 words.`;
+    const kb = await answerFromKnowledgeBase('school', displayText, isUr, sys);
+    if (kb) {
+      reply = kb.reply;
+      meta = kb.meta;
+    } else {
+      reply = isUr
+        ? `Inquiry **#${inquiryCode}** (${inq.status}) — aap **fee structure**, **van transport**, ya **campus tour** ke baare mein pooch sakte hain.`
+        : `Inquiry **#${inquiryCode}** is currently **${inq.status}**. Ask anytime about fees, transport, or book a campus visit.`;
+    }
+    if (inq.status !== 'Tour Booked') {
+      const slots = schoolAvailableSlots(tomorrow);
+      buttons = slots.slice(0, 2).map((slot) => ({ id: `school_tour:${tomorrow}|${slot}`, label: `Book Tour ${slot}` }));
+    }
+  }
+
+  addMessage('school', inquiryCode, 'bot', reply, buttons, meta);
+  return { status: 'ok', reply };
+}
+
+/* =========================================================================
+   AUTOMATED FOLLOW-UP SEQUENCES (+1H / +24H / +3D)
+   ========================================================================= */
+
+const FOLLOWUP_STAGES = [
+  {
+    offset: '+1h',
+    title: 'Friendly 1-Hour Nudge',
+    en: (name) => `Hi ${name}! Just checking in — let us know if you had any quick questions so we can hold your priority spot.`,
+    ur: (name) => `Assalam-o-Alaikum ${name}! Bas check karna tha — agar koi sawal ho to bata dein taake hum aap ka priority slot reserve rakh sakein.`,
+  },
+  {
+    offset: '+24h',
+    title: '24-Hour Reminder & Social Proof',
+    en: (name) => `Hello ${name}, quick 24h reminder! Slots & stock for this week are filling fast — reply anytime to lock yours in.`,
+    ur: (name) => `Assalam-o-Alaikum ${name}, 24 ghante ka reminder! Is haftay ke slots aur stock tezi se book ho rahe hain — confirm karne ke liye reply karein.`,
+  },
+  {
+    offset: '+3d',
+    title: '3-Day Final VIP Incentive',
+    en: (name) => `Final check-in ${name}! Reply today and mention VIP priority for a special bonus / complimentary checkup before we close this inquiry.`,
+    ur: (name) => `Akhri reminder ${name}! Aaj reply karein aur priority VIP bonus hasil karein is se pehle ke hum request close karein.`,
+  },
+];
+
+export function dispatchFollowupStep(seqCode) {
+  const db = getDb();
+  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE seq_code = ?').get(seqCode));
+  if (!seq) return { error: 'Follow-up sequence not found' };
+  if (seq.status !== 'Active') return { error: `Sequence is ${seq.status}` };
+
+  const stepIdx = Number(seq.current_step || 0);
+  if (stepIdx >= FOLLOWUP_STAGES.length) {
+    db.prepare("UPDATE followup_sequences SET status = 'Completed', updated_at = ? WHERE seq_code = ?").run(nowStamp(), seqCode);
+    return { status: 'already_completed' };
+  }
+
+  const stage = FOLLOWUP_STAGES[stepIdx];
+  const body = isUr ? stage.ur(seq.recipient_name) : stage.en(seq.recipient_name);
+  const stamp = nowStamp();
+  let history = [];
+  try {
+    history = JSON.parse(seq.history_json || '[]');
+  } catch {
+    history = [];
+  }
+  history.push({ step: stage.offset, label: stage.title, status: 'Sent', at: stamp });
+
+  const nextStep = stepIdx + 1;
+  const nextStatus = nextStep >= FOLLOWUP_STAGES.length ? 'Completed' : 'Active';
+  db.prepare('UPDATE followup_sequences SET current_step = ?, status = ?, history_json = ?, updated_at = ? WHERE seq_code = ?').run(
+    nextStep,
+    nextStatus,
+    JSON.stringify(history),
+    stamp,
+    seqCode
+  );
+
+  addMessage(seq.niche, seq.thread_id, 'bot', body, [], {
+    card: {
+      type: 'followup',
+      seq_code: seq.seq_code,
+      step_offset: stage.offset,
+      step_title: stage.title,
+      progress: `${nextStep}/3`,
+    },
+  });
+
+  const logPayload = {
+    seq_code: seq.seq_code,
+    niche: seq.niche,
+    thread_id: seq.thread_id,
+    step: stage.offset,
+    status: nextStatus,
+  };
+  logWebhook('growth', 'followup.step_dispatched', 'outbound', logPayload);
+  logWebhook(seq.niche, 'followup.step_dispatched', 'outbound', logPayload);
+
+  return { ok: true, step: stage.offset, status: nextStatus };
 }

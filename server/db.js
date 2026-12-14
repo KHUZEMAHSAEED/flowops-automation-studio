@@ -29,6 +29,12 @@ export function marketConfig(mode) {
       re_city: 'Dubai & London',
       re_locations: ['Downtown Dubai', 'Dubai Marina', 'Canary Wharf', 'Business Bay'],
       re_avg_commission: 6500,
+      rest_name: 'Saffron Cloud Kitchen (Dubai Marina)',
+      rest_delivery_eta: '25–35 mins',
+      salon_name: 'Velvet Rose Spa & Aesthetics (Dubai / London)',
+      salon_hours: 'Mon–Sun: 10:00 AM – 8:00 PM',
+      school_name: 'Horizon International Academy (Dubai / UK)',
+      school_campuses: ['Downtown Campus', 'Marina Campus', 'Canary Campus'],
       phone_placeholder: '+971 50 482 1930',
     };
   }
@@ -50,6 +56,12 @@ export function marketConfig(mode) {
     re_city: 'Lahore & Islamabad',
     re_locations: ['DHA Phase 6', 'Bahria Town', 'Gulberg III', 'DHA Islamabad'],
     re_avg_commission: 350000,
+    rest_name: 'Zaiqa Kitchen & Grill (Gulberg Lahore)',
+    rest_delivery_eta: '35–45 mins',
+    salon_name: 'Luxe Glow Salon & Spa (DHA Lahore)',
+    salon_hours: 'Tue–Sun: 11:00 AM – 9:00 PM',
+    school_name: 'Beacon Crest Grammar School (Lahore / Islamabad)',
+    school_campuses: ['DHA Campus', 'Gulberg Campus', 'Bahria Campus'],
     phone_placeholder: '+92 300 4128954',
   };
 }
@@ -65,6 +77,9 @@ export function effectiveMarketConfig() {
   const customCity = (settings.prospect_city || '').trim();
   const customRe = (settings.prospect_re_name || '').trim();
   const customReCity = (settings.prospect_re_city || '').trim();
+  const customRest = (settings.prospect_rest_name || '').trim();
+  const customSalon = (settings.prospect_salon_name || '').trim();
+  const customSchool = (settings.prospect_school_name || '').trim();
 
   return {
     ...base,
@@ -76,7 +91,10 @@ export function effectiveMarketConfig() {
     cod_cities: customCity ? [customCity, ...base.cod_cities.filter((c) => c !== customCity)] : base.cod_cities,
     re_agency_name: customRe || base.re_agency_name,
     re_city: customReCity || base.re_city,
-    is_rebranded: Boolean(customCod || customClinic || customRe),
+    rest_name: customRest || base.rest_name,
+    salon_name: customSalon || base.salon_name,
+    school_name: customSchool || base.school_name,
+    is_rebranded: Boolean(customCod || customClinic || customRe || customRest || customSalon || customSchool),
   };
 }
 
@@ -122,11 +140,20 @@ export function getDb() {
   if (isNew || !count || count.c === 0) {
     seedDemoData(instance, true);
   } else {
-    const reCount = instance.prepare('SELECT COUNT(*) AS c FROM realestate_properties').get();
-    if (!reCount || reCount.c === 0) {
-      const mkt = effectiveMarketConfig();
-      const isUr = getSetting('lang_mode', 'en') === 'ur';
-      seedRealEstateData(instance, mkt, isUr);
+    const mkt = effectiveMarketConfig();
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const migrations = [
+      ['realestate_properties', seedRealEstateData],
+      ['restaurant_menu', seedRestaurantData],
+      ['salon_services', seedSalonData],
+      ['school_programs', seedSchoolData],
+      ['knowledge_docs', seedKnowledgeDocs],
+      ['followup_sequences', seedFollowupSequences],
+      ['broadcast_campaigns', seedBroadcastCampaigns],
+    ];
+    for (const [table, seeder] of migrations) {
+      const row = instance.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
+      if (!row || row.c === 0) seeder(instance, mkt, isUr);
     }
   }
   return instance;
@@ -287,6 +314,137 @@ function initSchema(db) {
       bot_paused INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS restaurant_menu (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      price_pk INTEGER NOT NULL,
+      price_intl INTEGER NOT NULL,
+      prep_mins INTEGER NOT NULL DEFAULT 20,
+      notes TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS restaurant_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_code TEXT NOT NULL UNIQUE,
+      customer_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      order_type TEXT NOT NULL DEFAULT 'Delivery',
+      items_summary TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      amount INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'Cash on Delivery',
+      prep_eta TEXT NOT NULL DEFAULT '35 mins',
+      status TEXT NOT NULL DEFAULT 'Selecting Items',
+      bot_paused INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS salon_services (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      service_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      stylist TEXT NOT NULL,
+      duration_mins INTEGER NOT NULL,
+      price_pk INTEGER NOT NULL,
+      price_intl INTEGER NOT NULL,
+      category TEXT NOT NULL,
+      notes TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS salon_bookings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      booking_code TEXT NOT NULL UNIQUE,
+      client_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      service_name TEXT NOT NULL,
+      stylist TEXT NOT NULL,
+      appt_date TEXT NOT NULL,
+      appt_time TEXT NOT NULL,
+      amount INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reminder_sent INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'Instagram DM',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS salon_threads (
+      thread_id TEXT PRIMARY KEY,
+      client_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'idle',
+      pending_service TEXT NOT NULL DEFAULT '',
+      bot_paused INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS school_programs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      program_code TEXT NOT NULL UNIQUE,
+      grade_level TEXT NOT NULL,
+      age_range TEXT NOT NULL,
+      monthly_fee_pk INTEGER NOT NULL,
+      monthly_fee_intl INTEGER NOT NULL,
+      admission_fee_pk INTEGER NOT NULL,
+      admission_fee_intl INTEGER NOT NULL,
+      seats_left INTEGER NOT NULL,
+      highlights TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS school_inquiries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      inquiry_code TEXT NOT NULL UNIQUE,
+      parent_name TEXT NOT NULL,
+      student_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      source TEXT NOT NULL,
+      grade_level TEXT NOT NULL DEFAULT '',
+      preferred_campus TEXT NOT NULL DEFAULT '',
+      transport_needed TEXT NOT NULL DEFAULT '',
+      tour_date TEXT NOT NULL DEFAULT '',
+      tour_time TEXT NOT NULL DEFAULT '',
+      score INTEGER NOT NULL DEFAULT 0,
+      tier TEXT NOT NULL DEFAULT 'Qualifying',
+      status TEXT NOT NULL DEFAULT 'Qualifying',
+      bot_paused INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS knowledge_docs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_code TEXT NOT NULL UNIQUE,
+      niche TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS followup_sequences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      seq_code TEXT NOT NULL UNIQUE,
+      niche TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      recipient_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      current_step INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'Active',
+      history_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS broadcast_campaigns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      campaign_code TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      segment TEXT NOT NULL,
+      niche TEXT NOT NULL,
+      template_body TEXT NOT NULL,
+      target_count INTEGER NOT NULL DEFAULT 0,
+      sent_count INTEGER NOT NULL DEFAULT 0,
+      delivered_count INTEGER NOT NULL DEFAULT 0,
+      read_count INTEGER NOT NULL DEFAULT 0,
+      replied_count INTEGER NOT NULL DEFAULT 0,
+      converted_count INTEGER NOT NULL DEFAULT 0,
+      est_revenue INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Draft',
+      created_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -316,6 +474,9 @@ export function getAllSettings() {
     prospect_city: '',
     prospect_re_name: '',
     prospect_re_city: '',
+    prospect_rest_name: '',
+    prospect_salon_name: '',
+    prospect_school_name: '',
   };
   const rows = getDb().prepare('SELECT key, value FROM settings').all();
   for (const row of rows) {
@@ -334,10 +495,37 @@ export function logWebhook(niche, eventType, direction, payload, status = '200 O
     .run(niche, eventType, direction, JSON.stringify(payload, null, 2), status, nowStamp());
 }
 
+export function stopActiveFollowupOnReply(niche, threadId) {
+  const db = getDb();
+  const rows = plainAll(
+    db.prepare("SELECT * FROM followup_sequences WHERE niche = ? AND thread_id = ? AND status = 'Active'").all(niche, threadId)
+  );
+  if (rows.length === 0) return;
+
+  const stamp = nowStamp();
+  for (const row of rows) {
+    const history = safeJson(row.history_json, []);
+    history.push({ step: 'Reply Detected', status: 'Stopped Automatically', at: stamp });
+    db.prepare("UPDATE followup_sequences SET status = 'Replied (Stopped)', history_json = ?, updated_at = ? WHERE id = ?").run(
+      JSON.stringify(history),
+      stamp,
+      row.id
+    );
+    logWebhook(niche, 'followup.auto_stopped_on_reply', 'inbound', {
+      seq_code: row.seq_code,
+      thread_id: threadId,
+      reason: 'Customer replied in chat',
+    });
+  }
+}
+
 export function addMessage(niche, threadId, sender, body, buttons = [], meta = {}, timestamp = null) {
   const res = getDb()
     .prepare('INSERT INTO messages (niche, thread_id, sender, body, buttons, meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(niche, threadId, sender, body, JSON.stringify(buttons), JSON.stringify(meta), timestamp || nowStamp());
+  if (sender === 'customer') {
+    stopActiveFollowupOnReply(niche, threadId);
+  }
   return Number(res.lastInsertRowid);
 }
 
@@ -404,10 +592,22 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
     DELETE FROM agency_leads;
     DELETE FROM realestate_properties;
     DELETE FROM realestate_leads;
+    DELETE FROM restaurant_menu;
+    DELETE FROM restaurant_orders;
+    DELETE FROM salon_services;
+    DELETE FROM salon_bookings;
+    DELETE FROM salon_threads;
+    DELETE FROM school_programs;
+    DELETE FROM school_inquiries;
+    DELETE FROM knowledge_docs;
+    DELETE FROM followup_sequences;
+    DELETE FROM broadcast_campaigns;
     DELETE FROM sqlite_sequence WHERE name IN (
       'cod_products', 'cod_orders', 'clinic_services', 'clinic_appointments',
       'agency_clients', 'agency_leads', 'realestate_properties', 'realestate_leads',
-      'messages', 'webhook_logs'
+      'restaurant_menu', 'restaurant_orders', 'salon_services', 'salon_bookings',
+      'school_programs', 'school_inquiries', 'knowledge_docs', 'followup_sequences',
+      'broadcast_campaigns', 'messages', 'webhook_logs'
     );
   `);
 
@@ -574,6 +774,12 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
   });
 
   seedRealEstateData(db, mkt, isUr);
+  seedRestaurantData(db, mkt, isUr);
+  seedSalonData(db, mkt, isUr);
+  seedSchoolData(db, mkt, isUr);
+  seedKnowledgeDocs(db, mkt, isUr);
+  seedFollowupSequences(db, mkt, isUr);
+  seedBroadcastCampaigns(db, mkt, isUr);
 }
 
 export function seedRealEstateData(db, mkt, isUr = false) {
@@ -668,5 +874,329 @@ export function seedRealEstateData(db, mkt, isUr = false) {
     property: prop1[0],
     score: 94,
     viewing_slot: `${tmr} 12:00 PM`,
+  });
+}
+
+export function seedRestaurantData(db, mkt, isUr = false) {
+  const isPk = mkt.mode === 'pk';
+  const cur = mkt.currency;
+  db.exec(`
+    DELETE FROM restaurant_menu;
+    DELETE FROM restaurant_orders;
+    DELETE FROM messages WHERE niche = 'restaurant';
+    DELETE FROM webhook_logs WHERE niche = 'restaurant';
+  `);
+
+  const menu = isPk
+    ? [
+        ['FD-101', 'Loaded Zinger Combo Box', 'Deals', 1150, 14, 20, 'Crispy Zinger Burger + Fries + Coleslaw + 345ml Drink'],
+        ['FD-102', 'Shahi Chicken Biryani (Full)', 'Biryani & Karahi', 890, 12, 15, 'Basmati rice + raita + shami kabab'],
+        ['FD-103', 'Makhni Handi & 3 Garlic Naan', 'Biryani & Karahi', 2350, 26, 25, 'Boneless chicken handi (serves 2–3)'],
+        ['FD-104', 'Smoky Double Smash Burger', 'Burgers & Grill', 1450, 16, 18, 'Double beef patty, cheddar, house sauce & fries'],
+      ]
+    : [
+        ['FD-101', 'Saffron Chicken Shawarma Platter', 'Deals', 1450, 18, 18, 'Chargrilled shawarma + garlic toum + seasoned fries + drink'],
+        ['FD-102', 'Hyderabadi Dum Biryani Bowl', 'Biryani & Karahi', 1250, 16, 15, 'Slow-cooked basmati saffron biryani + cucumber raita'],
+        ['FD-103', 'Butter Chicken & Garlic Naan Feast', 'Biryani & Karahi', 2600, 28, 22, 'Rich tomato-butter gravy + 2 garlic naan (serves 2)'],
+        ['FD-104', 'Truffle Double Smash Burger', 'Burgers & Grill', 1650, 19, 18, 'Aged cheddar, caramelized onions, truffle mayo & fries'],
+      ];
+
+  const mStmt = db.prepare(
+    'INSERT INTO restaurant_menu (item_code, name, category, price_pk, price_intl, prep_mins, notes) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const item of menu) mStmt.run(...item);
+
+  const orders = [
+    ['KIT-201', isPk ? 'Hamza Naveed' : 'Samir Al-Ali', isPk ? '+92 321 4491201' : '+971 50 412 8821', 'Delivery', menu[0][1], isPk ? 'Flat 12, Gulberg III' : 'Marina Sail Apt 904', isPk ? 1150 : 18, cur, 'Cash on Delivery', mkt.rest_delivery_eta, 'Out for Delivery'],
+    ['KIT-202', isPk ? 'Sana Tariq' : 'Maya Lin', isPk ? '+92 333 9821012' : '+44 7700 900421', 'Delivery', menu[2][1], isPk ? 'House 8, Model Town' : '14 Canary Riverside', isPk ? 2350 : 28, cur, 'Online / Card', mkt.rest_delivery_eta, 'Preparing'],
+    ['KIT-203', isPk ? 'Adeel Butt' : 'Lucas Meyer', isPk ? '+92 300 7129044' : '+971 55 812 9044', 'Pickup', menu[3][1], 'Self Pickup Counter', isPk ? 1450 : 19, cur, 'Cash on Pickup', '20 mins', 'Delivered'],
+  ];
+  const oStmt = db.prepare(
+    'INSERT INTO restaurant_orders (order_code, customer_name, phone, order_type, items_summary, address, amount, currency, payment_method, prep_eta, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)'
+  );
+  for (const o of orders) oStmt.run(...o, nowStamp(-1800000));
+
+  addMessage(
+    'restaurant',
+    'KIT-202',
+    'bot',
+    isUr
+      ? `Assalam-o-Alaikum ${isPk ? 'Sana' : 'Maya'}! **${mkt.rest_name}** par direct order karne ka shukriya (0% Foodpanda commission!). Aap ka order **#KIT-202** kitchen mein tayyar ho raha hai:`
+      : `Assalam-o-Alaikum ${isPk ? 'Sana' : 'Maya'}! Thanks for ordering direct from **${mkt.rest_name}** (zero aggregator commission!). Your order **#KIT-202** is being freshly prepared:`,
+    [],
+    {
+      card: {
+        type: 'food_order',
+        order_code: 'KIT-202',
+        items: menu[2][1],
+        order_type: 'Delivery',
+        total: formatMoney(isPk ? 2350 : 28, cur),
+        eta: mkt.rest_delivery_eta,
+        status: 'Preparing',
+      },
+    }
+  );
+  logWebhook('restaurant', 'restaurant.kitchen_ticket.created', 'outbound', {
+    kitchen: mkt.rest_name,
+    order_code: 'KIT-202',
+    items: menu[2][1],
+    status: 'Preparing',
+  });
+}
+
+export function seedSalonData(db, mkt, isUr = false) {
+  const isPk = mkt.mode === 'pk';
+  const cur = mkt.currency;
+  const tmr = tomorrowDate();
+  db.exec(`
+    DELETE FROM salon_services;
+    DELETE FROM salon_bookings;
+    DELETE FROM salon_threads;
+    DELETE FROM messages WHERE niche = 'salon';
+    DELETE FROM webhook_logs WHERE niche = 'salon';
+  `);
+
+  const services = [
+    ['SL-101', 'Keratin Gloss & Blowdry', 'Hira (Senior Stylist)', 90, 8500, 145, 'Hair', 'Frizz-control keratin infusion + signature blowdry'],
+    ['SL-102', 'Signature Bridal / Party Makeup', 'Zoya Khan (Lead MUA)', 120, 18500, 260, 'Makeup', 'HD airbrush finish + lashes + hairstyling'],
+    ['SL-103', '24K Gold Glow Spa Facial', 'Anum (Aesthetician)', 60, 6500, 110, 'Skin & Spa', 'Deep cleanse, steam, lymphatic massage & gold mask'],
+    ['SL-104', 'Classic Mani-Pedi & Gel Polish', 'Nadia (Nail Specialist)', 55, 3800, 75, 'Nails', 'Cuticle care, scrub, massage & long-wear gel'],
+  ];
+  const sStmt = db.prepare(
+    'INSERT INTO salon_services (service_code, name, stylist, duration_mins, price_pk, price_intl, category, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const s of services) sStmt.run(...s);
+
+  const bookings = [
+    ['SAL-401', isPk ? 'Maham Raza' : 'Chloe Sterling', isPk ? '+92 321 8819203' : '+44 7700 900712', services[0][1], services[0][2], tmr, '12:00 PM', isPk ? 8500 : 145, cur, 'Confirmed (Reminder)', 1, 'Instagram DM'],
+    ['SAL-402', isPk ? 'Anum Shahid' : 'Layla Hassan', isPk ? '+92 334 5510923' : '+971 50 882 1190', services[2][1], services[2][2], tmr, '03:30 PM', isPk ? 6500 : 110, cur, 'Booked', 0, 'WhatsApp Ad Lead'],
+  ];
+  const bStmt = db.prepare(
+    'INSERT INTO salon_bookings (booking_code, client_name, phone, service_name, stylist, appt_date, appt_time, amount, currency, status, reminder_sent, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const b of bookings) bStmt.run(...b, nowStamp(-3600000));
+
+  db.prepare('INSERT INTO salon_threads (thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    'SALON-DEMO',
+    isPk ? 'Fariha Javed' : 'Sophia Grant',
+    isPk ? '+92 300 4129801' : '+971 52 901 3340',
+    'idle',
+    nowStamp()
+  );
+  addMessage(
+    'salon',
+    'SALON-DEMO',
+    'bot',
+    isUr
+      ? `Assalam-o-Alaikum! **${mkt.salon_name}** mein khush amdeed.\n\nMain aap ko packages/prices bata sakti hoon ya foran stylist ke sath appointment slot book kar sakti hoon:`
+      : `Welcome to **${mkt.salon_name}**! I can share treatment packages or book your preferred stylist in seconds:`,
+    [
+      { id: 'salon_book', label: 'Book Salon Appointment' },
+      { id: 'salon_prices', label: 'View Packages & Prices' },
+    ]
+  );
+  logWebhook('salon', 'salon.calendar.synced', 'inbound', { salon: mkt.salon_name, date: tmr, booked_slots: ['12:00 PM', '03:30 PM'] });
+}
+
+export function seedSchoolData(db, mkt, isUr = false) {
+  const isPk = mkt.mode === 'pk';
+  const cur = mkt.currency;
+  const tmr = tomorrowDate();
+  db.exec(`
+    DELETE FROM school_programs;
+    DELETE FROM school_inquiries;
+    DELETE FROM messages WHERE niche = 'school';
+    DELETE FROM webhook_logs WHERE niche = 'school';
+  `);
+
+  const programs = [
+    ['GR-MONT', 'Montessori / Early Years', '3 – 5 Years', 18500, 650, 35000, 500, 9, 'Activity-based phonics, sensory lab, 1:10 teacher ratio'],
+    ['GR-PRIM', 'Primary (Grades 1 – 5)', '6 – 10 Years', 22000, 790, 40000, 600, 12, 'Cambridge aligned English/Math/Science + coding club'],
+    ['GR-MIDD', 'Middle School (Grades 6 – 8)', '11 – 13 Years', 25500, 890, 45000, 650, 7, 'Robotics lab, debate society & pre-O-Level readiness'],
+    ['GR-OLEV', 'O-Levels / IGCSE Track', '14 – 16 Years', 32000, 1150, 55000, 800, 5, 'CAIE certified faculty + merit scholarships up to 50%'],
+  ];
+  const pStmt = db.prepare(
+    'INSERT INTO school_programs (program_code, grade_level, age_range, monthly_fee_pk, monthly_fee_intl, admission_fee_pk, admission_fee_intl, seats_left, highlights) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const p of programs) pStmt.run(...p);
+
+  const inquiries = [
+    ['ADM-601', isPk ? 'Mrs. Ayesha Kamran' : 'Mrs. Hannah Miller', isPk ? 'Zayd Kamran' : 'Leo Miller', isPk ? '+92 321 7741290' : '+971 50 719 2210', 'Meta Admission Ad', 'Primary (Grades 1 – 5)', mkt.school_campuses[0], 'Yes (School Van)', tmr, '10:30 AM', 92, 'Hot', 'Tour Booked'],
+    ['ADM-602', isPk ? 'Mr. Salman Raza' : 'Mr. Omar Farooq', isPk ? 'Hania Salman' : 'Zara Omar', isPk ? '+92 333 6610982' : '+44 7700 900899', 'Website WhatsApp Button', 'O-Levels / IGCSE Track', mkt.school_campuses[1], 'No (Self Drop)', '', '', 80, 'Hot', 'Application Started'],
+    ['ADM-603', isPk ? 'Mr. Usman Ali' : 'Mr. David Park', isPk ? 'Ayaan Usman' : 'Noah Park', isPk ? '+92 301 9912301' : '+971 55 412 0019', 'Facebook Form', 'Montessori / Early Years', mkt.school_campuses[0], 'Yes (School Van)', '', '', 62, 'Warm', 'Warm - Follow Up'],
+  ];
+  const iStmt = db.prepare(
+    'INSERT INTO school_inquiries (inquiry_code, parent_name, student_name, phone, source, grade_level, preferred_campus, transport_needed, tour_date, tour_time, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)'
+  );
+  for (const inq of inquiries) iStmt.run(...inq, nowStamp(-5400000));
+
+  addMessage(
+    'school',
+    'ADM-601',
+    'bot',
+    isUr
+      ? `Assalam-o-Alaikum Mrs. ${isPk ? 'Ayesha' : 'Hannah'}! **${mkt.school_name}** (${mkt.school_campuses[0]}) mein aap ka campus tour & entry assessment book ho gaya hai:`
+      : `Assalam-o-Alaikum Mrs. ${isPk ? 'Ayesha' : 'Hannah'}! Your campus tour & student assessment at **${mkt.school_name}** (${mkt.school_campuses[0]}) is confirmed:`,
+    [],
+    {
+      card: {
+        type: 'admission',
+        inquiry_code: 'ADM-601',
+        student_name: isPk ? 'Zayd Kamran' : 'Leo Miller',
+        grade_level: 'Primary (Grades 1 – 5)',
+        campus: mkt.school_campuses[0],
+        monthly_fee: formatMoney(isPk ? 22000 : 790, cur),
+        tour_date: tmr,
+        tour_time: '10:30 AM',
+        transport: 'Yes (School Van)',
+      },
+    }
+  );
+  logWebhook('school', 'school.campus_tour.booked', 'outbound', {
+    school: mkt.school_name,
+    inquiry_code: 'ADM-601',
+    grade: 'Primary (Grades 1 – 5)',
+    tour_slot: `${tmr} 10:30 AM`,
+  });
+}
+
+export function seedKnowledgeDocs(db, mkt) {
+  const isPk = mkt.mode === 'pk';
+  db.exec('DELETE FROM knowledge_docs;');
+  const docs = [
+    [
+      'KB-101',
+      'cod',
+      'Return, Exchange & Open-Parcel Policy',
+      `Exchange & Return Policy: Customers can request a 7-day easy size or item exchange if tags are intact.\n\nOpen Parcel Check: For orders above ${isPk ? 'PKR 4,000' : 'USD 50'}, riders allow open-parcel inspection before paying cash.\n\nDelivery Charges: Standard COD shipping is ${isPk ? 'PKR 250 (free above PKR 3,500)' : 'USD 8 (free above USD 60)'}.`,
+    ],
+    [
+      'KB-102',
+      'clinic',
+      'Pre-Visit Instructions, Parking & Payment FAQ',
+      `Clinic Parking & Entry: Free valet parking is available outside the main clinic entrance; wheelchair ramp at gate.\n\nPayment Options: We accept Cash, Visa/Mastercard, ${isPk ? 'JazzCash, SadaPay & Raast IBFT' : 'Apple Pay & Insurance Reimbursement Receipts'}.\n\nWhitening Prep: Avoid dark coffee or tea for 24 hours after laser teeth whitening for best shade retention.`,
+    ],
+    [
+      'KB-103',
+      'realestate',
+      'Transfer Fees, Possession & Bank Mortgage Guide',
+      `Possession & Allotment: Ready residential plots and villas include verified CDA/DHA/RERA transfer clearance within 5 working days.\n\nOverseas Buyer Power of Attorney: Overseas Pakistanis and international investors can complete biometric verification via embassy or video KYC.\n\nInstallment Discounts: Lump-sum cash buyers receive a 5% rebate on remaining installment balance.`,
+    ],
+    [
+      'KB-104',
+      'school',
+      'Sibling Discount, Merit Scholarship & Uniform FAQ',
+      `Sibling Discount: Families enrolling a second child receive a 15% discount on monthly tuition fees.\n\nMerit Scholarship: Students scoring 85%+ in the entry assessment or O-Level mocks qualify for up to 50% tuition waiver.\n\nSchool Timings: Regular classes run 8:00 AM to 1:45 PM Monday–Friday; optional after-school robotics club until 3:00 PM.`,
+    ],
+  ];
+  const stmt = db.prepare('INSERT INTO knowledge_docs (doc_code, niche, title, content, created_at) VALUES (?, ?, ?, ?, ?)');
+  for (const d of docs) stmt.run(...d, nowStamp(-86400000));
+}
+
+export function seedFollowupSequences(db, mkt) {
+  const isPk = mkt.mode === 'pk';
+  db.exec('DELETE FROM followup_sequences; DELETE FROM webhook_logs WHERE niche = \'growth\';');
+  const rows = [
+    [
+      'SEQ-101',
+      'cod',
+      'ORD-1044',
+      isPk ? 'Zainab Khan' : 'Maya Patel',
+      isPk ? '+92 300 9123401' : '+44 7700 900811',
+      1,
+      'Active',
+      JSON.stringify([
+        { step: '+1h', label: 'Cart Nudge Sent', status: 'Sent', at: nowStamp(-1200000) },
+      ]),
+    ],
+    [
+      'SEQ-102',
+      'clinic',
+      'CLINIC-DEMO',
+      isPk ? 'Hina Javed' : 'Claire Bennett',
+      isPk ? '+92 312 6640912' : '+971 58 214 9087',
+      0,
+      'Active',
+      JSON.stringify([]),
+    ],
+    [
+      'SEQ-103',
+      'realestate',
+      'RE-502',
+      isPk ? 'Sanaullah Khan' : 'Nadia Al-Maktoum',
+      isPk ? '+92 300 8412209' : '+44 7700 900321',
+      1,
+      'Active',
+      JSON.stringify([
+        { step: '+1h', label: 'Brochure & Map Pin Sent', status: 'Sent', at: nowStamp(-2400000) },
+      ]),
+    ],
+    [
+      'SEQ-104',
+      'school',
+      'ADM-603',
+      isPk ? 'Mr. Usman Ali' : 'Mr. David Park',
+      isPk ? '+92 301 9912301' : '+971 55 412 0019',
+      0,
+      'Active',
+      JSON.stringify([]),
+    ],
+  ];
+  const stmt = db.prepare(
+    'INSERT INTO followup_sequences (seq_code, niche, thread_id, recipient_name, phone, current_step, status, history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const r of rows) stmt.run(...r, nowStamp(-3600000), nowStamp(-1200000));
+}
+
+export function seedBroadcastCampaigns(db, mkt) {
+  const isPk = mkt.mode === 'pk';
+  const cur = mkt.currency;
+  db.exec('DELETE FROM broadcast_campaigns;');
+  const rows = [
+    [
+      'CMP-301',
+      'Weekend COD Cart Recovery — Free Delivery',
+      'COD Abandoned Carts',
+      'cod',
+      isPk
+        ? 'Assalam-o-Alaikum {{name}}! Aap ke cart item par aaj FREE COD delivery unlock ho gayi hai. Code `FREECOD` use karein.'
+        : 'Hi {{name}}! Unlock FREE Express COD delivery on your saved cart today only. Tap Confirm to dispatch!',
+      180,
+      180,
+      174,
+      142,
+      48,
+      26,
+      isPk ? 96200 : 1240,
+      cur,
+      'Completed',
+    ],
+    [
+      'CMP-302',
+      'Bridal & HydraFacial Winter Glow Offer',
+      'Salon & Clinic Leads',
+      'salon',
+      isPk
+        ? 'Flat 20% OFF on 24K Gold Facial & HydraFacial slots this week at {{brand}}. Reply BOOK to lock your chair!'
+        : 'Enjoy 20% OFF signature facials & keratin sessions this week at {{brand}}. Reply BOOK to reserve!',
+      120,
+      120,
+      116,
+      94,
+      31,
+      17,
+      isPk ? 110500 : 1870,
+      cur,
+      'Completed',
+    ],
+  ];
+  const stmt = db.prepare(
+    'INSERT INTO broadcast_campaigns (campaign_code, title, segment, niche, template_body, target_count, sent_count, delivered_count, read_count, replied_count, converted_count, est_revenue, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const r of rows) stmt.run(...r, nowStamp(-7200000));
+  logWebhook('growth', 'broadcast.funnel_synced', 'outbound', {
+    campaigns: 2,
+    total_delivered: 290,
+    total_converted: 43,
   });
 }

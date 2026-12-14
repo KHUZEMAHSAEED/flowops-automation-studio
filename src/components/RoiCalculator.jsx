@@ -5,25 +5,33 @@ export default function RoiCalculator({ niche, market, onOpenProposal }) {
   const isPk = market.mode === 'pk';
   const cur = market.currency;
 
-  // COD state
   const [codOrders, setCodOrders] = useState(600);
   const [rtoPct, setRtoPct] = useState(25);
   const [rtoDropPct, setRtoDropPct] = useState(45);
 
-  // Clinic state
   const [adInquiries, setAdInquiries] = useState(180);
   const [afterHoursPct, setAfterHoursPct] = useState(35);
   const [avgTreatment, setAvgTreatment] = useState(isPk ? 12000 : 180);
 
-  // Agency state
   const [agencyClients, setAgencyClients] = useState(6);
   const [leadsPerClient, setLeadsPerClient] = useState(90);
   const [closeLiftPct, setCloseLiftPct] = useState(25);
 
-  // Real Estate state
   const [reInquiries, setReInquiries] = useState(140);
   const [reUnqualPct, setReUnqualPct] = useState(55);
   const [reCommission, setReCommission] = useState(isPk ? 350000 : 6500);
+
+  const [restOrders, setRestOrders] = useState(450);
+  const [restAvgOrder, setRestAvgOrder] = useState(isPk ? 1500 : 22);
+  const [restShiftPct, setRestShiftPct] = useState(35);
+
+  const [salonBookings, setSalonBookings] = useState(160);
+  const [salonNoShowDrop, setSalonNoShowDrop] = useState(45);
+  const [salonTicket, setSalonTicket] = useState(isPk ? 7500 : 120);
+
+  const [schoolLeads, setSchoolLeads] = useState(220);
+  const [schoolEnrollLift, setSchoolEnrollLift] = useState(18);
+  const [schoolAnnualFee, setSchoolAnnualFee] = useState(isPk ? 260000 : 9000);
 
   const calc = useMemo(() => {
     if (niche === 'cod') {
@@ -101,6 +109,72 @@ export default function RoiCalculator({ niche, market, onOpenProposal }) {
       };
     }
 
+    if (niche === 'restaurant') {
+      const directOrders = Math.round(restOrders * (restShiftPct / 100));
+      const directSales = directOrders * restAvgOrder;
+      const savedComm = Math.round(directSales * 0.25);
+      return {
+        headlineLabel: 'Monthly Aggregator Commission Saved',
+        headlineValue: formatMoney(savedComm, cur),
+        metrics: [
+          { label: 'Direct WhatsApp Orders', value: `${directOrders} / mo` },
+          { label: 'Direct Sales Volume', value: formatMoney(directSales, cur) },
+          { label: '25% Fee Saved', value: formatMoney(savedComm, cur) },
+          { label: 'Repeat Broadcast Lift', value: '+15% reorders' },
+        ],
+        proposalMeta: {
+          headline: `${formatMoney(savedComm, cur)}/mo saved in Foodpanda/delivery app commissions via ${directOrders} direct WhatsApp orders`,
+          setup: isPk ? 'PKR 40,000' : 'USD 750',
+          retainer: isPk ? 'PKR 18,000 / month' : 'USD 300 / month',
+          assumptions: `${restOrders} monthly orders, ${restShiftPct}% shifted to direct WhatsApp, ${formatMoney(restAvgOrder, cur)} avg ticket.`,
+        },
+      };
+    }
+
+    if (niche === 'salon') {
+      const preventedNoShows = Math.max(2, Math.round(salonBookings * 0.18 * (salonNoShowDrop / 100)));
+      const extraBooked = Math.max(3, Math.round(salonBookings * 0.1));
+      const totalGain = (preventedNoShows + extraBooked) * salonTicket;
+      return {
+        headlineLabel: 'Monthly Recovered Chair Revenue',
+        headlineValue: formatMoney(totalGain, cur),
+        metrics: [
+          { label: 'No-Shows Prevented', value: `${preventedNoShows} visits` },
+          { label: 'After-Hours Bookings', value: `+${extraBooked} clients` },
+          { label: 'Avg Service Ticket', value: formatMoney(salonTicket, cur) },
+          { label: 'Front Desk Time Saved', value: '35+ hrs/mo' },
+        ],
+        proposalMeta: {
+          headline: `+${preventedNoShows + extraBooked} filled appointments (${formatMoney(totalGain, cur)}/mo) via 24/7 booking & reminders`,
+          setup: isPk ? 'PKR 45,000' : 'USD 850',
+          retainer: isPk ? 'PKR 15,000 / month' : 'USD 320 / month',
+          assumptions: `${salonBookings} monthly bookings, ${salonNoShowDrop}% no-show drop, ${formatMoney(salonTicket, cur)} avg ticket.`,
+        },
+      };
+    }
+
+    if (niche === 'school') {
+      const extraTours = Math.max(4, Math.round(schoolLeads * (schoolEnrollLift / 100)));
+      const extraEnrollments = Math.max(2, Math.round(extraTours * 0.35));
+      const annualImpact = extraEnrollments * schoolAnnualFee;
+      return {
+        headlineLabel: 'Annual Tuition Revenue Captured',
+        headlineValue: formatMoney(annualImpact, cur),
+        metrics: [
+          { label: 'Extra Campus Tours', value: `+${extraTours} parents` },
+          { label: 'Extra Admissions', value: `+${extraEnrollments} students` },
+          { label: 'Annual Tuition / Seat', value: formatMoney(schoolAnnualFee, cur) },
+          { label: 'Instant Parent Replies', value: '24/7 (<10s)' },
+        ],
+        proposalMeta: {
+          headline: `+${extraEnrollments} enrolled students (${formatMoney(annualImpact, cur)} annual tuition value) from automated campus tour booking`,
+          setup: isPk ? 'PKR 55,000' : 'USD 1,100',
+          retainer: isPk ? 'PKR 22,000 / month' : 'USD 400 / month',
+          assumptions: `${schoolLeads} admission inquiries, ${schoolEnrollLift}% tour conversion lift, ${formatMoney(schoolAnnualFee, cur)} annual tuition.`,
+        },
+      };
+    }
+
     const totalLeads = agencyClients * leadsPerClient;
     const extraHotLeads = Math.round(totalLeads * (closeLiftPct / 100) * 0.3);
     const clientValueSaved = agencyClients * (isPk ? 45000 : 750);
@@ -120,7 +194,12 @@ export default function RoiCalculator({ niche, market, onOpenProposal }) {
         assumptions: `${agencyClients} active retainer clients averaging ${leadsPerClient} leads/mo with ${closeLiftPct}% speed-to-lead conversion lift.`,
       },
     };
-  }, [niche, market, cur, isPk, codOrders, rtoPct, rtoDropPct, adInquiries, afterHoursPct, avgTreatment, agencyClients, leadsPerClient, closeLiftPct, reInquiries, reUnqualPct, reCommission]);
+  }, [
+    niche, market, cur, isPk, codOrders, rtoPct, rtoDropPct, adInquiries, afterHoursPct, avgTreatment,
+    agencyClients, leadsPerClient, closeLiftPct, reInquiries, reUnqualPct, reCommission,
+    restOrders, restAvgOrder, restShiftPct, salonBookings, salonNoShowDrop, salonTicket,
+    schoolLeads, schoolEnrollLift, schoolAnnualFee,
+  ]);
 
   return (
     <div className="card" style={{ borderLeft: '4px solid var(--primary)' }}>
@@ -165,14 +244,7 @@ export default function RoiCalculator({ niche, market, onOpenProposal }) {
               </label>
               <label className="slider-row">
                 <span>Avg Treatment Value: <strong>{formatMoney(avgTreatment, cur)}</strong></span>
-                <input
-                  type="range"
-                  min={isPk ? 3000 : 60}
-                  max={isPk ? 35000 : 500}
-                  step={isPk ? 1000 : 10}
-                  value={avgTreatment}
-                  onChange={(e) => setAvgTreatment(Number(e.target.value))}
-                />
+                <input type="range" min={isPk ? 3000 : 60} max={isPk ? 35000 : 500} step={isPk ? 1000 : 10} value={avgTreatment} onChange={(e) => setAvgTreatment(Number(e.target.value))} />
               </label>
             </>
           )}
@@ -206,14 +278,58 @@ export default function RoiCalculator({ niche, market, onOpenProposal }) {
               </label>
               <label className="slider-row">
                 <span>Avg Commission / Deal: <strong>{formatMoney(reCommission, cur)}</strong></span>
-                <input
-                  type="range"
-                  min={isPk ? 150000 : 2000}
-                  max={isPk ? 1000000 : 15000}
-                  step={isPk ? 50000 : 500}
-                  value={reCommission}
-                  onChange={(e) => setReCommission(Number(e.target.value))}
-                />
+                <input type="range" min={isPk ? 150000 : 2000} max={isPk ? 1000000 : 15000} step={isPk ? 50000 : 500} value={reCommission} onChange={(e) => setReCommission(Number(e.target.value))} />
+              </label>
+            </>
+          )}
+
+          {niche === 'restaurant' && (
+            <>
+              <label className="slider-row">
+                <span>Monthly Total Orders: <strong>{restOrders}</strong></span>
+                <input type="range" min="100" max="2000" step="50" value={restOrders} onChange={(e) => setRestOrders(Number(e.target.value))} />
+              </label>
+              <label className="slider-row">
+                <span>Shifted to Direct WhatsApp: <strong>{restShiftPct}%</strong></span>
+                <input type="range" min="15" max="75" step="5" value={restShiftPct} onChange={(e) => setRestShiftPct(Number(e.target.value))} />
+              </label>
+              <label className="slider-row">
+                <span>Avg Order Value: <strong>{formatMoney(restAvgOrder, cur)}</strong></span>
+                <input type="range" min={isPk ? 600 : 12} max={isPk ? 5000 : 80} step={isPk ? 100 : 2} value={restAvgOrder} onChange={(e) => setRestAvgOrder(Number(e.target.value))} />
+              </label>
+            </>
+          )}
+
+          {niche === 'salon' && (
+            <>
+              <label className="slider-row">
+                <span>Monthly Salon Bookings: <strong>{salonBookings}</strong></span>
+                <input type="range" min="40" max="600" step="10" value={salonBookings} onChange={(e) => setSalonBookings(Number(e.target.value))} />
+              </label>
+              <label className="slider-row">
+                <span>No-Show Drop via Reminders: <strong>{salonNoShowDrop}%</strong></span>
+                <input type="range" min="20" max="70" step="5" value={salonNoShowDrop} onChange={(e) => setSalonNoShowDrop(Number(e.target.value))} />
+              </label>
+              <label className="slider-row">
+                <span>Avg Service Ticket: <strong>{formatMoney(salonTicket, cur)}</strong></span>
+                <input type="range" min={isPk ? 2500 : 40} max={isPk ? 25000 : 350} step={isPk ? 500 : 10} value={salonTicket} onChange={(e) => setSalonTicket(Number(e.target.value))} />
+              </label>
+            </>
+          )}
+
+          {niche === 'school' && (
+            <>
+              <label className="slider-row">
+                <span>Season Admission Inquiries: <strong>{schoolLeads}</strong></span>
+                <input type="range" min="50" max="1000" step="10" value={schoolLeads} onChange={(e) => setSchoolLeads(Number(e.target.value))} />
+              </label>
+              <label className="slider-row">
+                <span>Campus Tour Conversion Lift: <strong>+{schoolEnrollLift}%</strong></span>
+                <input type="range" min="10" max="40" step="2" value={schoolEnrollLift} onChange={(e) => setSchoolEnrollLift(Number(e.target.value))} />
+              </label>
+              <label className="slider-row">
+                <span>Annual Tuition / Student: <strong>{formatMoney(schoolAnnualFee, cur)}</strong></span>
+                <input type="range" min={isPk ? 120000 : 3000} max={isPk ? 700000 : 20000} step={isPk ? 20000 : 500} value={schoolAnnualFee} onChange={(e) => setSchoolAnnualFee(Number(e.target.value))} />
               </label>
             </>
           )}

@@ -47,13 +47,38 @@ export default function HubPage({ onNavigate, refreshKey }) {
               Launch Agency Demo
             </button>
             <button type="button" className="btn btn-dark" onClick={() => onNavigate('realestate')}>
-              Launch Real Estate
+              4. Real Estate
+            </button>
+            <button type="button" className="btn btn-dark" onClick={() => onNavigate('restaurant')}>
+              5. Kitchen
+            </button>
+            <button type="button" className="btn btn-dark" onClick={() => onNavigate('salon')}>
+              6. Salon
+            </button>
+            <button type="button" className="btn btn-dark" onClick={() => onNavigate('school')}>
+              7. School
+            </button>
+            <button type="button" className="btn btn-dark" onClick={() => onNavigate('tools')}>
+              KB &amp; Broadcasts
             </button>
           </div>
         </div>
       </section>
 
-      <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
+      <div className="card" style={{ marginBottom: '1.15rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+        <div>
+          <strong>Phase 1 Growth Engine Ready:</strong>{' '}
+          <span className="muted">
+            {hub.counts.knowledge_docs || 0} KB FAQ Docs (BM25) · {hub.counts.followup_sequences || 0} Active +1h/+24h/+3d Sequences ·{' '}
+            {hub.counts.broadcast_campaigns || 0} Broadcast Campaigns
+          </span>
+        </div>
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('tools')}>
+          Open KB, Follow-Ups &amp; Broadcasts →
+        </button>
+      </div>
+
+      <div className="grid-cards" style={{ marginBottom: '1.25rem' }}>
         <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
           <div>
             <div className="card-header">
@@ -159,6 +184,84 @@ export default function HubPage({ onNavigate, refreshKey }) {
             </button>
           </div>
         </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          <div>
+            <div className="card-header">
+              <span className="badge badge-warn">Niche 5 · Food &amp; Kitchen</span>
+              <span className="muted">{hub.counts.restaurant_orders || 0} orders</span>
+            </div>
+            <h2 style={{ margin: '0 0 0.45rem', fontSize: '1.15rem' }}>Restaurant &amp; Cloud Kitchen Orders</h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Capture direct WhatsApp menu orders with zero aggregator fees, Delivery/Pickup routing, and live kitchen ticket updates.
+            </p>
+            <ul style={{ paddingLeft: '1.1rem', fontSize: '0.84rem', color: '#334155', margin: '0.75rem 0' }}>
+              <li>Interactive menu browsing, cart items &amp; COD/Online payment</li>
+              <li>Live Kitchen Queue (Preparing → Out for Delivery → Delivered)</li>
+              <li>Food Order Ticket Cards + 25% aggregator fee savings KPI</li>
+            </ul>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.75rem', borderTop: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: '0.85rem', color: 'var(--primary)' }}>
+              {isPk ? 'PKR 40k setup + 18k/mo' : 'USD 750 setup + 300/mo'}
+            </strong>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('restaurant')}>
+              Open Prototype →
+            </button>
+          </div>
+        </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          <div>
+            <div className="card-header">
+              <span className="badge badge-success">Niche 6 · Beauty &amp; Wellness</span>
+              <span className="muted">{hub.counts.salon_bookings || 0} bookings</span>
+            </div>
+            <h2 style={{ margin: '0 0 0.45rem', fontSize: '1.15rem' }}>Salon &amp; Spa Booking Bot</h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Book bridal, keratin &amp; spa sessions directly into open stylist chair slots and reduce no-shows with 24h reminders.
+            </p>
+            <ul style={{ paddingLeft: '1.1rem', fontSize: '0.84rem', color: '#334155', margin: '0.75rem 0' }}>
+              <li>Verified bridal, hair &amp; facial packages with stylist match</li>
+              <li>Real-time conflict-free chair slots + Reservation Pass cards</li>
+              <li>1-click 24h WhatsApp Reminder (Confirm / Reschedule)</li>
+            </ul>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.75rem', borderTop: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: '0.85rem', color: 'var(--primary)' }}>
+              {isPk ? 'PKR 45k setup + 15k/mo' : 'USD 850 setup + 320/mo'}
+            </strong>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('salon')}>
+              Open Prototype →
+            </button>
+          </div>
+        </div>
+
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+          <div>
+            <div className="card-header">
+              <span className="badge badge-info">Niche 7 · Education</span>
+              <span className="muted">{hub.counts.school_inquiries || 0} inquiries</span>
+            </div>
+            <h2 style={{ margin: '0 0 0.45rem', fontSize: '1.15rem' }}>School Admissions Inquiry Bot</h2>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Answer parent tuition, grade-seat &amp; van transport FAQs 24/7, score admission intent, and book campus tours automatically.
+            </p>
+            <ul style={{ paddingLeft: '1.1rem', fontSize: '0.84rem', color: '#334155', margin: '0.75rem 0' }}>
+              <li>Grade-wise monthly/admission fee lookup &amp; live seat count</li>
+              <li>Transport need check + priority admission scoring (0–100)</li>
+              <li>Conflict-free Campus Tour booking + Tour Pass cards</li>
+            </ul>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.75rem', borderTop: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: '0.85rem', color: 'var(--primary)' }}>
+              {isPk ? 'PKR 55k setup + 22k/mo' : 'USD 1,100 setup + 400/mo'}
+            </strong>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('school')}>
+              Open Prototype →
+            </button>
+          </div>
+        </div>
       </div>
 
       <section className="card">
@@ -212,6 +315,27 @@ export default function HubPage({ onNavigate, refreshKey }) {
                 <td>&quot;How many hours do agents waste calling Zameen/portal tire-kickers?&quot;</td>
                 <td>Qualify buyer intent + budget → deliver rich property card + map pin → book site viewing slot.</td>
                 <td>{isPk ? 'PKR 75k setup + 30k/mo' : 'USD 1,400 setup + 550/mo'}</td>
+              </tr>
+              <tr>
+                <td><strong>Restaurant / Kitchen</strong></td>
+                <td>Restaurant / Cloud Kitchen Owner</td>
+                <td>&quot;How much margin are you losing to 25–30% delivery app commissions?&quot;</td>
+                <td>Browse menu → add dish → pick Delivery/COD → dispatch from Kitchen Queue with live WhatsApp card.</td>
+                <td>{isPk ? 'PKR 40k setup + 18k/mo' : 'USD 750 setup + 300/mo'}</td>
+              </tr>
+              <tr>
+                <td><strong>Salon / Spa</strong></td>
+                <td>Salon Owner / Studio Manager</td>
+                <td>&quot;How many Instagram DMs go unanswered while stylists are with clients?&quot;</td>
+                <td>Pick treatment → select open chair slot → show slot removed + send 24h confirmation reminder.</td>
+                <td>{isPk ? 'PKR 45k setup + 15k/mo' : 'USD 850 setup + 320/mo'}</td>
+              </tr>
+              <tr>
+                <td><strong>School Admissions</strong></td>
+                <td>Principal / Admissions Director</td>
+                <td>&quot;Do parents drop off when admission staff miss evening WhatsApp fee inquiries?&quot;</td>
+                <td>Share grade tuition &amp; seat availability → capture transport need → book Campus Tour Pass slot.</td>
+                <td>{isPk ? 'PKR 55k setup + 22k/mo' : 'USD 1,100 setup + 400/mo'}</td>
               </tr>
             </tbody>
           </table>

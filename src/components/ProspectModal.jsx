@@ -127,6 +127,24 @@ export default function ProspectModal({ onClose, onSaved, onToast }) {
             </div>
           </div>
 
+          <div style={{ background: 'var(--surface-muted)', padding: '0.75rem', borderRadius: '10px', marginBottom: '0.85rem', border: '1px solid var(--border)' }}>
+            <strong style={{ fontSize: '0.84rem', display: 'block', marginBottom: '0.5rem' }}>Niches 5–7 — Kitchen, Salon &amp; School Names</strong>
+            <div className="form-grid">
+              <div className="form-group">
+                <label>Restaurant / Kitchen Name</label>
+                <input type="text" value={form.rest_name || ''} onChange={(e) => update('rest_name', e.target.value)} required />
+              </div>
+              <div className="form-group">
+                <label>Salon / Spa Name</label>
+                <input type="text" value={form.salon_name || ''} onChange={(e) => update('salon_name', e.target.value)} required />
+              </div>
+            </div>
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label>School / Academy Name</label>
+              <input type="text" value={form.school_name || ''} onChange={(e) => update('school_name', e.target.value)} required />
+            </div>
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
             <button type="button" className="btn btn-outline btn-sm" onClick={handleReset}>
               Restore Default Brands

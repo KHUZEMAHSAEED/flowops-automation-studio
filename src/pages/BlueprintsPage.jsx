@@ -77,6 +77,78 @@ const BLUEPRINTS = [
       2
     ),
   },
+  {
+    id: 'restaurant',
+    title: '5. Restaurant Direct Ordering Flow',
+    summary: 'WhatsApp Menu Request → Item & Delivery/Pickup → Kitchen Ticket + Live Rider Status Updates',
+    json: JSON.stringify(
+      {
+        name: 'Restaurant Direct WhatsApp Ordering & Kitchen Queue',
+        nodes: [
+          { id: '1', name: 'WhatsApp Menu / Order Webhook', type: 'n8n-nodes-base.webhook', parameters: { path: 'wa-kitchen-order', httpMethod: 'POST' } },
+          { id: '2', name: 'Menu Catalog & Deal Lookup', type: 'n8n-nodes-base.googleSheets', parameters: { operation: 'read', sheetName: 'Menu' } },
+          { id: '3', name: 'Collect Delivery Type & Payment', type: 'n8n-nodes-base.switch', parameters: { rules: ['Delivery', 'Pickup'] } },
+          { id: '4', name: 'Push Ticket to Kitchen Display', type: 'n8n-nodes-base.httpRequest', parameters: { method: 'POST', url: 'https://pos.example.com/tickets' } },
+        ],
+      },
+      null,
+      2
+    ),
+  },
+  {
+    id: 'salon',
+    title: '6. Salon Booking & Reminder Flow',
+    summary: 'Instagram DM / WhatsApp → Service & Stylist Match → Chair Slot Calendar → 24h Reminder',
+    json: JSON.stringify(
+      {
+        name: 'Salon & Spa 24/7 Booking & No-Show Reducer',
+        nodes: [
+          { id: '1', name: 'Instagram / WhatsApp Inbound', type: 'n8n-nodes-base.webhook', parameters: { path: 'wa-salon-inbound', httpMethod: 'POST' } },
+          { id: '2', name: 'Check Stylist Chair Availability', type: 'n8n-nodes-base.googleCalendar', parameters: { operation: 'getAll' } },
+          { id: '3', name: 'Book Slot & Send Pass', type: 'n8n-nodes-base.httpRequest', parameters: { url: 'https://graph.facebook.com/v20.0/{{PHONE_ID}}/messages' } },
+          { id: '4', name: '24h Reminder Cron (Confirm/Reschedule)', type: 'n8n-nodes-base.scheduleTrigger', parameters: { interval: '1 hour' } },
+        ],
+      },
+      null,
+      2
+    ),
+  },
+  {
+    id: 'school',
+    title: '7. School Admissions & Tour Flow',
+    summary: 'Parent Inquiry → Grade Fee & Seat Check → Van Transport Qualifier → Campus Tour Pass',
+    json: JSON.stringify(
+      {
+        name: 'School Admissions Inquiry & Campus Tour Scheduler',
+        nodes: [
+          { id: '1', name: 'Meta Admission Ad / Web WhatsApp', type: 'n8n-nodes-base.webhook', parameters: { path: 'wa-school-admissions', httpMethod: 'POST' } },
+          { id: '2', name: 'Lookup Grade Fee & Open Seats', type: 'n8n-nodes-base.googleSheets', parameters: { operation: 'lookup', sheetName: 'Programs' } },
+          { id: '3', name: 'Qualify Transport & Priority Score', type: 'n8n-nodes-base.code', parameters: { jsCode: '// Score intent and match campus' } },
+          { id: '4', name: 'Book Campus Tour Slot', type: 'n8n-nodes-base.googleCalendar', parameters: { operation: 'create' } },
+        ],
+      },
+      null,
+      2
+    ),
+  },
+  {
+    id: 'growth',
+    title: '8. KB RAG + Follow-Up Sequence & Broadcast Cron',
+    summary: 'Uploaded FAQs (BM25) + Scheduled +1h/+24h/+3d Reminders + Segmented WhatsApp Offer Funnel',
+    json: JSON.stringify(
+      {
+        name: 'Automated Follow-Up Sequences & Broadcast Dispatcher',
+        nodes: [
+          { id: '1', name: 'Hourly Sequence Trigger (+1h / +24h / +3d)', type: 'n8n-nodes-base.scheduleTrigger', parameters: { interval: '1 hour' } },
+          { id: '2', name: 'Filter Leads With No Reply', type: 'n8n-nodes-base.if', parameters: { conditions: { replied: false } } },
+          { id: '3', name: 'Send WhatsApp Cloud API Template', type: 'n8n-nodes-base.httpRequest', parameters: { url: 'https://graph.facebook.com/v20.0/{{PHONE_ID}}/messages', method: 'POST' } },
+          { id: '4', name: 'Stop Sequence On Customer Reply', type: 'n8n-nodes-base.webhook', parameters: { path: 'wa-reply-stop-sequence', httpMethod: 'POST' } },
+        ],
+      },
+      null,
+      2
+    ),
+  },
 ];
 
 export default function BlueprintsPage({ onNavigate, onToast }) {
@@ -91,7 +163,7 @@ export default function BlueprintsPage({ onNavigate, onToast }) {
           <div>
             <h2 className="card-title">Production Architecture &amp; n8n Workflow Skeletons</h2>
             <p className="muted" style={{ margin: '0.2rem 0 0' }}>
-              Once a client approves the interactive demo, map their live Meta WhatsApp Cloud API, Shopify/Calendar, and CRM using these 3 workflow structures.
+              Once a client approves the interactive demo, map their live Meta WhatsApp Cloud API, Shopify/Calendar, POS, or CRM using these 8 workflow structures.
             </p>
           </div>
           <button type="button" className="btn btn-outline btn-sm" onClick={() => onNavigate('hub')}>

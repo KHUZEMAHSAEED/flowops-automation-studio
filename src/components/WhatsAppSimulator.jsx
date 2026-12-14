@@ -161,6 +161,97 @@ function RichCard({ card }) {
     );
   }
 
+  if (card.type === 'food_order') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #ea580c' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-warn">{card.status}</span>
+          <code>#{card.order_code}</code>
+        </div>
+        <div style={{ fontSize: '0.82rem', fontWeight: 700, marginTop: '0.3rem' }}>{card.items}</div>
+        <div className="muted" style={{ fontSize: '0.74rem', marginTop: '0.15rem' }}>
+          {card.order_type} · ETA: <strong>{card.eta}</strong>
+        </div>
+        <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--primary)', marginTop: '0.2rem' }}>
+          {card.total}
+        </div>
+      </div>
+    );
+  }
+
+  if (card.type === 'salon_booking') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #db2777' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-success">SALON RESERVED</span>
+          <strong>#{card.booking_code}</strong>
+        </div>
+        <div style={{ fontSize: '0.82rem', fontWeight: 700, marginTop: '0.3rem' }}>{card.service}</div>
+        <div className="muted" style={{ fontSize: '0.74rem' }}>{card.stylist}</div>
+        <div style={{ fontSize: '0.76rem', marginTop: '0.22rem' }}>
+          <strong>{card.date}</strong> at <strong>{card.time}</strong> · {card.price}
+        </div>
+      </div>
+    );
+  }
+
+  if (card.type === 'admission') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #2563eb' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-info">CAMPUS TOUR PASS</span>
+          <strong>#{card.inquiry_code}</strong>
+        </div>
+        <div style={{ fontSize: '0.82rem', fontWeight: 700, marginTop: '0.3rem' }}>
+          {card.student_name} — {card.grade_level}
+        </div>
+        <div className="muted" style={{ fontSize: '0.74rem' }}>
+          {card.campus} · {card.transport}
+        </div>
+        <div style={{ fontSize: '0.76rem', marginTop: '0.22rem' }}>
+          Tour: <strong>{card.tour_date}</strong> at <strong>{card.tour_time}</strong> · Fee: {card.monthly_fee}/mo
+        </div>
+      </div>
+    );
+  }
+
+  if (card.type === 'kb_answer') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #4f46e5' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-info">KB MATCH · #{card.doc_code}</span>
+          <span className="muted" style={{ fontSize: '0.72rem' }}>BM25 {card.score}</span>
+        </div>
+        <div style={{ fontSize: '0.78rem', fontWeight: 700, marginTop: '0.25rem' }}>{card.title}</div>
+      </div>
+    );
+  }
+
+  if (card.type === 'followup') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid var(--primary)' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-success">AUTO FOLLOW-UP · {card.step_offset}</span>
+          <span className="muted" style={{ fontSize: '0.72rem' }}>Step {card.progress}</span>
+        </div>
+        <div style={{ fontSize: '0.76rem', fontWeight: 600, marginTop: '0.2rem' }}>{card.step_title}</div>
+      </div>
+    );
+  }
+
+  if (card.type === 'broadcast') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #d97706' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-warn">BROADCAST OFFER</span>
+          <code>#{card.campaign_code}</code>
+        </div>
+        <div style={{ fontSize: '0.78rem', fontWeight: 700, marginTop: '0.25rem' }}>{card.title}</div>
+        <div className="muted" style={{ fontSize: '0.72rem' }}>Segment: {card.segment}</div>
+      </div>
+    );
+  }
+
   return null;
 }
 

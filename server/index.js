@@ -22,12 +22,38 @@ import {
 } from './db.js';
 import {
   clinicAvailableSlots,
+  dispatchFollowupStep,
   handleAgencyMessage,
   handleClinicMessage,
   handleCodMessage,
   handleRealEstateMessage,
+  handleRestaurantMessage,
+  handleSalonMessage,
+  handleSchoolMessage,
   realEstateAvailableSlots,
+  salonAvailableSlots,
+  schoolAvailableSlots,
 } from './aiEngine.js';
+import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
+
+function registerTakeoverRoutes(app, prefix, niche, table, codeCol, eventPrefix) {
+  app.post(`${prefix}/human-reply`, (req, res) => {
+    const { thread_id = '', text = '' } = req.body || {};
+    if (!thread_id || !String(text).trim()) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
+    }
+    getDb().prepare(`UPDATE ${table} SET bot_paused = 1 WHERE ${codeCol} = ?`).run(thread_id);
+    addMessage(niche, thread_id, 'human', String(text).trim());
+    logWebhook(niche, `${eventPrefix}.human_replied`, 'outbound', { thread_id, message: String(text).trim() });
+    res.json({ ok: true });
+  });
+
+  app.post(`${prefix}/toggle-bot`, (req, res) => {
+    const { thread_id = '', paused = 0 } = req.body || {};
+    getDb().prepare(`UPDATE ${table} SET bot_paused = ? WHERE ${codeCol} = ?`).run(paused ? 1 : 0, thread_id);
+    res.json({ ok: true });
+  });
+}
 
 export function createApp() {
   const app = express();
@@ -56,6 +82,12 @@ export function createApp() {
         agency_clients: db.prepare('SELECT COUNT(*) AS c FROM agency_clients').get().c,
         agency_leads: db.prepare('SELECT COUNT(*) AS c FROM agency_leads').get().c,
         realestate_leads: db.prepare('SELECT COUNT(*) AS c FROM realestate_leads').get().c,
+        restaurant_orders: db.prepare('SELECT COUNT(*) AS c FROM restaurant_orders').get().c,
+        salon_bookings: db.prepare('SELECT COUNT(*) AS c FROM salon_bookings').get().c,
+        school_inquiries: db.prepare('SELECT COUNT(*) AS c FROM school_inquiries').get().c,
+        knowledge_docs: db.prepare('SELECT COUNT(*) AS c FROM knowledge_docs').get().c,
+        followup_sequences: db.prepare("SELECT COUNT(*) AS c FROM followup_sequences WHERE status = 'Active'").get().c,
+        broadcast_campaigns: db.prepare('SELECT COUNT(*) AS c FROM broadcast_campaigns').get().c,
       },
     });
   });
@@ -123,6 +155,9 @@ export function createApp() {
         re_city: mkt.re_city,
         re_property_title: firstProperty?.title || '',
         re_property_price: mkt.mode === 'pk' ? firstProperty?.price_pk || 85000000 : firstProperty?.price_intl || 520000,
+        rest_name: mkt.rest_name,
+        salon_name: mkt.salon_name,
+        school_name: mkt.school_name,
       },
       currency: mkt.currency,
       is_rebranded: mkt.is_rebranded,
@@ -149,6 +184,9 @@ export function createApp() {
       prospect_clinic_hours: body.clinic_hours,
       prospect_re_name: body.re_agency_name,
       prospect_re_city: body.re_city,
+      prospect_rest_name: body.rest_name,
+      prospect_salon_name: body.salon_name,
+      prospect_school_name: body.school_name,
     };
     for (const [k, v] of Object.entries(keys)) {
       if (typeof v === 'string') setSetting(k, v.trim());
@@ -750,6 +788,562 @@ export function createApp() {
   app.post('/api/realestate/toggle-bot', (req, res) => {
     const { thread_id = '', paused = 0 } = req.body || {};
     getDb().prepare('UPDATE realestate_leads SET bot_paused = ? WHERE lead_code = ?').run(paused ? 1 : 0, thread_id);
+    res.json({ ok: true });
+  });
+
+  // ==================== NICHE 5: RESTAURANT & CLOUD KITCHEN ====================
+  app.get('/api/restaurant/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const menu = plainAll(db.prepare('SELECT * FROM restaurant_menu ORDER BY id ASC').all());
+    const orders = plainAll(db.prepare('SELECT * FROM restaurant_orders ORDER BY id DESC').all());
+    const threadId = String(req.query.thread_id || orders[0]?.order_code || 'KIT-202');
+    const messages = getMessages('restaurant', threadId);
+    const logs = getWebhookLogs('restaurant', 12);
+
+    let directRevenue = 0;
+    let activeKitchen = 0;
+    for (const o of orders) {
+      if (o.status !== 'Cancelled') directRevenue += Number(o.amount || 0);
+      if (['Preparing', 'Out for Delivery'].includes(o.status)) activeKitchen++;
+    }
+    const commissionSaved = Math.round(directRevenue * 0.25);
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      menu,
+      orders,
+      active_thread: threadId,
+      messages,
+      logs,
+      kpis: {
+        total_orders: orders.length,
+        active_kitchen: activeKitchen,
+        direct_revenue: directRevenue,
+        commission_saved: commissionSaved,
+      },
+    });
+  });
+
+  app.post('/api/restaurant/orders', (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const customerName = String(body.customer_name || (mode === 'pk' ? 'Aliya Farooq' : 'Noah Reed')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const address = String(body.address || (mode === 'pk' ? 'House 9, Block C, Gulberg III' : 'Marina Promenade Apt 402')).trim();
+    const itemCode = String(body.item_code || '').trim();
+    const orderCode = `KIT-${randomInt(210, 999)}`;
+
+    const item = itemCode
+      ? plain(db.prepare('SELECT * FROM restaurant_menu WHERE item_code = ?').get(itemCode))
+      : null;
+    const price = item ? (mode === 'pk' ? item.price_pk : item.price_intl) : 0;
+    const initialStatus = item ? 'Choosing Delivery' : 'Selecting Items';
+
+    db.prepare(
+      'INSERT INTO restaurant_orders (order_code, customer_name, phone, order_type, items_summary, address, amount, currency, payment_method, prep_eta, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)'
+    ).run(orderCode, customerName, phone, 'Delivery', item?.name || '', address, price, mkt.currency, 'Cash on Delivery', mkt.rest_delivery_eta, initialStatus, nowStamp());
+
+    logWebhook('restaurant', 'restaurant.whatsapp_order_started', 'inbound', {
+      kitchen: mkt.rest_name,
+      order_code: orderCode,
+      customer: customerName,
+      item: item?.name || 'Menu Browse',
+    });
+
+    const menu = plainAll(db.prepare('SELECT * FROM restaurant_menu ORDER BY id ASC').all());
+    if (item) {
+      addMessage(
+        'restaurant',
+        orderCode,
+        'bot',
+        isUr
+          ? `Assalam-o-Alaikum ${customerName}! **${mkt.rest_name}** mein **${item.name}** (${formatMoney(price, mkt.currency)}) select ho gaya.\n\n**Delivery** chahiye ya **Self Pickup**?`
+          : `Hi ${customerName}! You selected **${item.name}** (${formatMoney(price, mkt.currency)}) at **${mkt.rest_name}**.\n\nChoose **Delivery** or **Self Pickup**:`,
+        [
+          { id: 'food_type:Delivery', label: `Delivery (${mkt.rest_delivery_eta})` },
+          { id: 'food_type:Pickup', label: 'Self Pickup (20 mins)' },
+        ]
+      );
+    } else {
+      addMessage(
+        'restaurant',
+        orderCode,
+        'bot',
+        isUr
+          ? `Assalam-o-Alaikum ${customerName}! **${mkt.rest_name}** par direct order karein (zero commission!). Kaunsi dish order karni hai?`
+          : `Welcome ${customerName} to **${mkt.rest_name}**! Pick a fresh dish below to start your direct order:`,
+        menu.slice(0, 3).map((m) => ({ id: `food_add:${m.item_code}`, label: m.name }))
+      );
+    }
+    res.json({ ok: true, order_code: orderCode });
+  });
+
+  app.post('/api/restaurant/messages', async (req, res) => {
+    const { thread_id = '', text = '', button_id = '' } = req.body || {};
+    if (!thread_id || (!text && !button_id)) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
+    }
+    const result = await handleRestaurantMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/restaurant/advance', (req, res) => {
+    const db = getDb();
+    const { order_code = '' } = req.body || {};
+    const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(order_code));
+    if (!order) return res.status(404).json({ ok: false, error: 'Order not found' });
+
+    const nextStatus = order.status === 'Preparing' ? 'Out for Delivery' : 'Delivered';
+    db.prepare('UPDATE restaurant_orders SET status = ? WHERE order_code = ?').run(nextStatus, order_code);
+    addMessage(
+      'restaurant',
+      order_code,
+      'bot',
+      nextStatus === 'Out for Delivery'
+        ? `Rider has picked up your order **#${order_code}**! Arriving shortly at ${order.address}.`
+        : `Order **#${order_code}** has been **Delivered**! Enjoy your meal from ${effectiveMarketConfig().rest_name}.`,
+      [],
+      {
+        card: {
+          type: 'food_order',
+          order_code,
+          items: order.items_summary,
+          order_type: order.order_type,
+          total: formatMoney(order.amount, order.currency),
+          eta: nextStatus === 'Delivered' ? 'Completed' : order.prep_eta,
+          status: nextStatus,
+        },
+      }
+    );
+    logWebhook('restaurant', `restaurant.order.${nextStatus.toLowerCase().replace(/\s+/g, '_')}`, 'outbound', { order_code, status: nextStatus });
+    res.json({ ok: true, status: nextStatus });
+  });
+
+  registerTakeoverRoutes(app, '/api/restaurant', 'restaurant', 'restaurant_orders', 'order_code', 'restaurant');
+
+  // ==================== NICHE 6: SALON & SPA BOOKING ====================
+  app.get('/api/salon/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const tomorrow = tomorrowDate();
+    const services = plainAll(db.prepare('SELECT * FROM salon_services ORDER BY id ASC').all());
+    const bookings = plainAll(db.prepare('SELECT * FROM salon_bookings ORDER BY id DESC').all());
+    const threads = plainAll(db.prepare('SELECT * FROM salon_threads ORDER BY updated_at DESC').all());
+    const threadId = String(req.query.thread_id || threads[0]?.thread_id || 'SALON-DEMO');
+    const activeThread = threads.find((t) => t.thread_id === threadId) || null;
+    const messages = getMessages('salon', threadId);
+    const logs = getWebhookLogs('salon', 12);
+    const openSlots = salonAvailableSlots(tomorrow);
+
+    let bookedCount = 0;
+    let confirmedCount = 0;
+    let bookedRevenue = 0;
+    for (const b of bookings) {
+      if (['Booked', 'Confirmed (Reminder)'].includes(b.status)) {
+        bookedCount++;
+        bookedRevenue += Number(b.amount || 0);
+      }
+      if (b.status === 'Confirmed (Reminder)') confirmedCount++;
+    }
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      tomorrow,
+      open_slots: openSlots,
+      services,
+      bookings,
+      threads,
+      active_thread: activeThread,
+      messages,
+      logs,
+      kpis: {
+        booked_count: bookedCount,
+        confirmed_count: confirmedCount,
+        open_slots_count: openSlots.length,
+        booked_revenue: bookedRevenue,
+      },
+    });
+  });
+
+  app.post('/api/salon/leads', async (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const clientName = String(body.client_name || (mode === 'pk' ? 'Hira Salman' : 'Elena Rossi')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const inquiry = String(body.inquiry || 'Hi, how much is Keratin Gloss and do you have slots tomorrow?').trim();
+    const threadId = `SL-${randomInt(200, 999)}`;
+
+    db.prepare('INSERT INTO salon_threads (thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+      threadId,
+      clientName,
+      phone,
+      'idle',
+      nowStamp()
+    );
+    logWebhook('salon', 'instagram.salon_dm.received', 'inbound', { thread_id: threadId, client: clientName });
+    await handleSalonMessage(threadId, inquiry, '');
+    res.json({ ok: true, thread_id: threadId });
+  });
+
+  app.post('/api/salon/messages', async (req, res) => {
+    const { thread_id = 'SALON-DEMO', text = '', button_id = '' } = req.body || {};
+    if (!text && !button_id) return res.status(400).json({ ok: false, error: 'Empty message' });
+    const result = await handleSalonMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/salon/reminder', (req, res) => {
+    const db = getDb();
+    const { booking_code = '', thread_id = 'SALON-DEMO' } = req.body || {};
+    const booking = plain(db.prepare('SELECT * FROM salon_bookings WHERE booking_code = ?').get(booking_code));
+    if (booking) {
+      db.prepare('UPDATE salon_bookings SET reminder_sent = 1 WHERE booking_code = ?').run(booking_code);
+      addMessage(
+        'salon',
+        thread_id,
+        'bot',
+        `**24-Hour Salon Reminder**\nHi ${booking.client_name}, reminder for your **${booking.service_name}** with ${booking.stylist} on **${booking.appt_date} at ${booking.appt_time}**.\n\nTap below to confirm or reschedule:`,
+        [
+          { id: `salon_confirm:${booking_code}`, label: 'Confirm Visit' },
+          { id: `salon_resched:${booking_code}`, label: 'Reschedule' },
+        ]
+      );
+      logWebhook('salon', 'salon.reminder_24h_sent', 'outbound', { booking_code, client: booking.client_name });
+    }
+    res.json({ ok: true });
+  });
+
+  registerTakeoverRoutes(app, '/api/salon', 'salon', 'salon_threads', 'thread_id', 'salon');
+
+  // ==================== NICHE 7: SCHOOL ADMISSIONS INQUIRY ====================
+  app.get('/api/school/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const tomorrow = tomorrowDate();
+    const programs = plainAll(db.prepare('SELECT * FROM school_programs ORDER BY id ASC').all());
+    const inquiries = plainAll(db.prepare('SELECT * FROM school_inquiries ORDER BY id DESC').all());
+    const threadId = String(req.query.thread_id || inquiries[0]?.inquiry_code || 'ADM-601');
+    const messages = getMessages('school', threadId);
+    const logs = getWebhookLogs('school', 12);
+    const openSlots = schoolAvailableSlots(tomorrow);
+
+    let hotCount = 0;
+    let toursBooked = 0;
+    let seatsRemaining = 0;
+    for (const p of programs) seatsRemaining += Number(p.seats_left || 0);
+    for (const i of inquiries) {
+      if (i.tier === 'Hot') hotCount++;
+      if (i.status === 'Tour Booked') toursBooked++;
+    }
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      tomorrow,
+      open_slots: openSlots,
+      programs,
+      inquiries,
+      active_thread: threadId,
+      messages,
+      logs,
+      kpis: {
+        total_inquiries: inquiries.length,
+        hot_inquiries: hotCount,
+        tours_booked: toursBooked,
+        seats_remaining: seatsRemaining,
+      },
+    });
+  });
+
+  app.post('/api/school/inquiries', (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const parentName = String(body.parent_name || (mode === 'pk' ? 'Mrs. Sadia Tariq' : 'Mrs. Rachel Kim')).trim();
+    const studentName = String(body.student_name || (mode === 'pk' ? 'Rayyan Tariq' : 'Ethan Kim')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const source = String(body.source || 'Meta Admission Ad').trim();
+    const campus = String(body.preferred_campus || mkt.school_campuses[0]).trim();
+    const inquiryCode = `ADM-${randomInt(610, 999)}`;
+
+    db.prepare(
+      'INSERT INTO school_inquiries (inquiry_code, parent_name, student_name, phone, source, preferred_campus, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
+    ).run(inquiryCode, parentName, studentName, phone, source, campus, 'Qualifying', 'Qualifying', nowStamp());
+
+    logWebhook('school', 'school.admission_lead_received', 'inbound', {
+      school: mkt.school_name,
+      inquiry_code: inquiryCode,
+      parent: parentName,
+      student: studentName,
+      campus,
+    });
+
+    const programs = plainAll(db.prepare('SELECT * FROM school_programs ORDER BY id ASC').all());
+    addMessage(
+      'school',
+      inquiryCode,
+      'bot',
+      isUr
+        ? `Assalam-o-Alaikum ${parentName}! **${mkt.school_name}** (${campus}) mein admission inquiry karne ka shukriya.\n\n**${studentName}** ke liye kaunsi grade/class dekh rahe hain?`
+        : `Assalam-o-Alaikum ${parentName}! Thank you for inquiring with **${mkt.school_name}** (${campus}).\n\nWhich grade level are you considering for **${studentName}**?`,
+      programs.slice(0, 4).map((p) => ({ id: `school_grade:${p.program_code}`, label: p.grade_level }))
+    );
+    logWebhook('school', 'whatsapp.admissions_welcome_sent', 'outbound', { inquiry_code: inquiryCode, phone });
+    res.json({ ok: true, inquiry_code: inquiryCode });
+  });
+
+  app.post('/api/school/messages', async (req, res) => {
+    const { thread_id = '', text = '', button_id = '' } = req.body || {};
+    if (!thread_id || (!text && !button_id)) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
+    }
+    const result = await handleSchoolMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  registerTakeoverRoutes(app, '/api/school', 'school', 'school_inquiries', 'inquiry_code', 'school');
+
+  // ==================== KNOWLEDGE BASE (BM25) ====================
+  app.get('/api/kb/docs', (req, res) => {
+    const db = getDb();
+    const niche = String(req.query.niche || '').trim();
+    const docs = niche
+      ? plainAll(db.prepare('SELECT * FROM knowledge_docs WHERE niche = ? ORDER BY id DESC').all(niche))
+      : plainAll(db.prepare('SELECT * FROM knowledge_docs ORDER BY id DESC').all());
+    res.json({
+      ok: true,
+      docs: docs.map((d) => ({ ...d, chunk_count: chunkKnowledgeText(d.content).length })),
+    });
+  });
+
+  app.post('/api/kb/docs', (req, res) => {
+    const db = getDb();
+    const { niche = 'all', title = '', content = '' } = req.body || {};
+    if (!String(title).trim() || !String(content).trim()) {
+      return res.status(400).json({ ok: false, error: 'Title and content are required' });
+    }
+    const docCode = `KB-${randomInt(110, 999)}`;
+    const chunks = chunkKnowledgeText(String(content));
+    const result = db
+      .prepare('INSERT INTO knowledge_docs (doc_code, niche, title, content, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(docCode, String(niche).trim(), String(title).trim(), String(content).trim(), nowStamp());
+    logWebhook('growth', 'kb.document_uploaded', 'inbound', {
+      doc_code: docCode,
+      niche,
+      title: String(title).trim(),
+      chunks: chunks.length,
+    });
+    res.json({ ok: true, id: Number(result.lastInsertRowid), doc_code: docCode, chunk_count: chunks.length });
+  });
+
+  app.delete('/api/kb/docs/:id', (req, res) => {
+    getDb().prepare('DELETE FROM knowledge_docs WHERE id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  });
+
+  app.post('/api/kb/search', (req, res) => {
+    const { niche = 'cod', query = '' } = req.body || {};
+    if (!String(query).trim()) return res.status(400).json({ ok: false, error: 'Query is required' });
+    const hits = searchKnowledgeBase(String(niche), String(query), 3);
+    res.json({ ok: true, hits });
+  });
+
+  // ==================== FOLLOW-UP SEQUENCES (+1H / +24H / +3D) ====================
+  app.get('/api/followups/state', (req, res) => {
+    const db = getDb();
+    const rows = plainAll(db.prepare('SELECT * FROM followup_sequences ORDER BY id DESC').all()).map((r) => {
+      let history = [];
+      try {
+        history = JSON.parse(r.history_json || '[]');
+      } catch {
+        history = [];
+      }
+      return { ...r, history };
+    });
+
+    const enrollable = [
+      ...plainAll(db.prepare("SELECT 'cod' AS niche, order_code AS thread_id, customer_name AS name, phone, status FROM cod_orders ORDER BY id DESC LIMIT 4").all()),
+      ...plainAll(db.prepare("SELECT 'clinic' AS niche, thread_id, patient_name AS name, phone, state AS status FROM clinic_threads ORDER BY updated_at DESC LIMIT 3").all()),
+      ...plainAll(db.prepare("SELECT 'realestate' AS niche, lead_code AS thread_id, lead_name AS name, phone, status FROM realestate_leads ORDER BY id DESC LIMIT 3").all()),
+      ...plainAll(db.prepare("SELECT 'salon' AS niche, thread_id, client_name AS name, phone, state AS status FROM salon_threads ORDER BY updated_at DESC LIMIT 3").all()),
+      ...plainAll(db.prepare("SELECT 'school' AS niche, inquiry_code AS thread_id, parent_name AS name, phone, status FROM school_inquiries ORDER BY id DESC LIMIT 3").all()),
+    ];
+
+    res.json({
+      ok: true,
+      sequences: rows,
+      enrollable,
+      logs: getWebhookLogs('growth', 12),
+    });
+  });
+
+  app.post('/api/followups/enroll', (req, res) => {
+    const db = getDb();
+    const { niche = 'cod', thread_id = '', recipient_name = '', phone = '' } = req.body || {};
+    if (!thread_id || !recipient_name) {
+      return res.status(400).json({ ok: false, error: 'thread_id and recipient_name are required' });
+    }
+    const seqCode = `SEQ-${randomInt(110, 999)}`;
+    const stamp = nowStamp();
+    db.prepare(
+      'INSERT INTO followup_sequences (seq_code, niche, thread_id, recipient_name, phone, current_step, status, history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
+    ).run(seqCode, String(niche), String(thread_id), String(recipient_name), String(phone), 'Active', '[]', stamp, stamp);
+    logWebhook('growth', 'followup.sequence_enrolled', 'inbound', { seq_code: seqCode, niche, thread_id, recipient_name });
+    res.json({ ok: true, seq_code: seqCode });
+  });
+
+  app.post('/api/followups/trigger', (req, res) => {
+    const { seq_code = '' } = req.body || {};
+    const result = dispatchFollowupStep(String(seq_code));
+    if (result.error) return res.status(400).json({ ok: false, error: result.error });
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/followups/simulate-reply', (req, res) => {
+    const db = getDb();
+    const { seq_code = '', text = 'Yes, I am interested — please call me.' } = req.body || {};
+    const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE seq_code = ?').get(seq_code));
+    if (!seq) return res.status(404).json({ ok: false, error: 'Sequence not found' });
+    addMessage(seq.niche, seq.thread_id, 'customer', String(text));
+    res.json({ ok: true });
+  });
+
+  // ==================== BROADCAST CAMPAIGNS ====================
+  function computeBroadcastSegments(db, mkt) {
+    const isPk = mkt.mode === 'pk';
+    const codAbandoned = db.prepare("SELECT COUNT(*) AS c FROM cod_orders WHERE status IN ('Abandoned Cart', 'Pending Confirmation')").get().c;
+    const codAll = db.prepare('SELECT COUNT(*) AS c FROM cod_orders').get().c;
+    const clinicUnbooked = db.prepare("SELECT COUNT(*) AS c FROM clinic_appointments WHERE status = 'Inquiry Only'").get().c + db.prepare('SELECT COUNT(*) AS c FROM clinic_threads').get().c;
+    const reWarm = db.prepare("SELECT COUNT(*) AS c FROM realestate_leads WHERE tier IN ('Hot', 'Warm')").get().c;
+    const restDiners = db.prepare('SELECT COUNT(*) AS c FROM restaurant_orders').get().c;
+    const salonClients = db.prepare('SELECT COUNT(*) AS c FROM salon_bookings').get().c + db.prepare('SELECT COUNT(*) AS c FROM salon_threads').get().c;
+    const schoolParents = db.prepare('SELECT COUNT(*) AS c FROM school_inquiries').get().c;
+
+    return [
+      { id: 'COD Abandoned Carts', niche: 'cod', live_matches: codAbandoned, sim_audience: 185, avg_order: isPk ? 3400 : 48 },
+      { id: 'All COD Repeat Buyers', niche: 'cod', live_matches: codAll, sim_audience: 420, avg_order: isPk ? 3800 : 54 },
+      { id: 'Clinic Unbooked Inquiries', niche: 'clinic', live_matches: clinicUnbooked, sim_audience: 140, avg_order: isPk ? 11500 : 165 },
+      { id: 'Real Estate Warm Buyers', niche: 'realestate', live_matches: reWarm, sim_audience: 95, avg_order: isPk ? 350000 : 6500 },
+      { id: 'Restaurant Direct Diners', niche: 'restaurant', live_matches: restDiners, sim_audience: 310, avg_order: isPk ? 1450 : 24 },
+      { id: 'Salon & Spa VIPs', niche: 'salon', live_matches: salonClients, sim_audience: 160, avg_order: isPk ? 7800 : 125 },
+      { id: 'School Pending Tours', niche: 'school', live_matches: schoolParents, sim_audience: 210, avg_order: isPk ? 22000 : 790 },
+    ];
+  }
+
+  app.get('/api/broadcasts/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const campaigns = plainAll(db.prepare('SELECT * FROM broadcast_campaigns ORDER BY id DESC').all());
+    res.json({
+      ok: true,
+      market: mkt,
+      lang_mode: getSetting('lang_mode', 'en'),
+      campaigns,
+      segments: computeBroadcastSegments(db, mkt),
+      logs: getWebhookLogs('growth', 12),
+    });
+  });
+
+  app.post('/api/broadcasts', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    const segment = String(body.segment || 'COD Abandoned Carts').trim();
+    const templateBody = String(body.template_body || '').trim();
+    const sendNow = body.send_now !== false;
+    if (!title || !templateBody) {
+      return res.status(400).json({ ok: false, error: 'Campaign title and template body are required' });
+    }
+
+    const segments = computeBroadcastSegments(db, mkt);
+    const segInfo = segments.find((s) => s.id === segment) || segments[0];
+    const targetCount = segInfo.sim_audience;
+    const sent = sendNow ? targetCount : 0;
+    const delivered = sendNow ? Math.round(targetCount * 0.96) : 0;
+    const read = sendNow ? Math.round(delivered * 0.78) : 0;
+    const replied = sendNow ? Math.round(read * 0.28) : 0;
+    const converted = sendNow ? Math.max(2, Math.round(replied * 0.45)) : 0;
+    const estRev = converted * segInfo.avg_order;
+    const status = sendNow ? 'Sent' : 'Draft';
+    const campaignCode = `CMP-${randomInt(310, 999)}`;
+
+    db.prepare(
+      'INSERT INTO broadcast_campaigns (campaign_code, title, segment, niche, template_body, target_count, sent_count, delivered_count, read_count, replied_count, converted_count, est_revenue, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(campaignCode, title, segInfo.id, segInfo.niche, templateBody, targetCount, sent, delivered, read, replied, converted, estRev, mkt.currency, status, nowStamp());
+
+    if (sendNow) {
+      // Deliver a live sample broadcast message into the most recent thread for that niche
+      const sampleThreadMap = {
+        cod: 'ORD-1044',
+        clinic: 'CLINIC-DEMO',
+        realestate: 'RE-502',
+        restaurant: 'KIT-202',
+        salon: 'SALON-DEMO',
+        school: 'ADM-603',
+      };
+      const targetThread = sampleThreadMap[segInfo.niche] || 'ORD-1044';
+      addMessage(segInfo.niche, targetThread, 'bot', templateBody, [{ id: 'broadcast_reply', label: 'Claim Offer' }], {
+        card: { type: 'broadcast', campaign_code: campaignCode, title, segment: segInfo.id },
+      });
+      logWebhook('growth', 'broadcast.campaign.dispatched', 'outbound', {
+        campaign_code: campaignCode,
+        segment: segInfo.id,
+        sent,
+        delivered,
+        read,
+        replied,
+        converted,
+        est_revenue: estRev,
+      });
+    }
+
+    res.json({ ok: true, campaign_code: campaignCode });
+  });
+
+  app.post('/api/broadcasts/advance', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const { campaign_code = '' } = req.body || {};
+    const cmp = plain(db.prepare('SELECT * FROM broadcast_campaigns WHERE campaign_code = ?').get(campaign_code));
+    if (!cmp) return res.status(404).json({ ok: false, error: 'Campaign not found' });
+
+    const segments = computeBroadcastSegments(db, mkt);
+    const segInfo = segments.find((s) => s.id === cmp.segment) || segments[0];
+    const nextSent = cmp.target_count;
+    const nextDeliv = Math.min(nextSent, Math.max(cmp.delivered_count, Math.round(nextSent * 0.97)));
+    const nextRead = Math.min(nextDeliv, Math.max(cmp.read_count + 8, Math.round(nextDeliv * 0.84)));
+    const nextReplied = Math.min(nextRead, cmp.replied_count + 6);
+    const nextConv = Math.min(nextReplied, cmp.converted_count + 3);
+    const nextRev = nextConv * segInfo.avg_order;
+
+    db.prepare(
+      "UPDATE broadcast_campaigns SET sent_count = ?, delivered_count = ?, read_count = ?, replied_count = ?, converted_count = ?, est_revenue = ?, status = 'Completed' WHERE campaign_code = ?"
+    ).run(nextSent, nextDeliv, nextRead, nextReplied, nextConv, nextRev, campaign_code);
+
+    logWebhook('growth', 'broadcast.funnel_updated', 'inbound', {
+      campaign_code,
+      delivered: nextDeliv,
+      read: nextRead,
+      replied: nextReplied,
+      converted: nextConv,
+    });
     res.json({ ok: true });
   });
 

@@ -27,6 +27,15 @@ export async function apiPost(path, body = {}) {
   return data;
 }
 
+export async function apiDelete(path) {
+  const res = await fetch(path, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || 'Delete failed');
+  }
+  return data;
+}
+
 export function formatMoney(amount, currency) {
   const num = Number(amount || 0).toLocaleString('en-US');
   return currency === 'USD' ? `USD ${num}` : `${currency} ${num}`;

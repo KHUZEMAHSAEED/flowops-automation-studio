@@ -8,7 +8,7 @@ A full-stack, interactive client demo platform built with **React + Vite + Node.
 
 We started by identifying high-ROI income models in Pakistan and narrowing down to **AI & Workflow Automation for SMEs**—building automated WhatsApp/CRM responders, booking assistants, lead-qualification flows, and operational dashboards.
 
-Four high-intent niches were designed with clear offers, pricing tiers, workflows, and outreach scripts:
+Seven high-intent niches were designed with clear offers, pricing tiers, workflows, and outreach scripts:
 
 ### Niche 1: Pakistani & International COD E-Commerce Stores
 * **Problem Solved:** High Return-to-Origin (RTO) losses from fake/impulse Cash-on-Delivery orders, slow ad replies, and repetitive parcel-tracking questions.
@@ -51,6 +51,33 @@ Four high-intent niches were designed with clear offers, pricing tiers, workflow
   * Pakistan: **PKR 75,000** setup + **PKR 30,000/month**
   * International: **USD 1,400** setup + **USD 550/month**
 
+### Niche 5: Restaurant & Cloud Kitchen Direct Orders
+* **Problem Solved:** Restaurants and cloud kitchens losing 25–30% margins to food delivery aggregator apps and struggling with manual menu/deal inquiries on WhatsApp.
+* **Packaged Offer (*Direct Kitchen Ordering & Status Bot*):**
+  * Interactive WhatsApp menu browsing, Delivery vs. Self Pickup selection, and Cash/Online checkout.
+  * Kitchen Display queue (`Preparing` → `Out for Delivery` → `Delivered`) with rich `food_order` status cards.
+* **Illustrative Pricing:**
+  * Pakistan: **PKR 40,000** setup + **PKR 18,000/month**
+  * International: **USD 750** setup + **USD 300/month**
+
+### Niche 6: Salon & Spa Booking Bot
+* **Problem Solved:** Missed Instagram DM & WhatsApp inquiries while stylists are busy with clients, plus no-shows on high-ticket bridal/keratin/spa appointments.
+* **Packaged Offer (*24/7 Salon Booking & No-Show Reducer*):**
+  * Verified bridal, keratin, facial & nail package replies with stylist assignment.
+  * Real-time conflict-free stylist chair booking (`salon_booking` cards) + 24-hour `Confirm` / `Reschedule` reminders.
+* **Illustrative Pricing:**
+  * Pakistan: **PKR 45,000** setup + **PKR 15,000/month**
+  * International: **USD 850** setup + **USD 320/month**
+
+### Niche 7: School Admissions Inquiry Bot
+* **Problem Solved:** Parents dropping off during admission season when schools take hours to answer evening WhatsApp questions about monthly fees, seat availability, and school van routes.
+* **Packaged Offer (*24/7 Admissions Counselor & Campus Tour Scheduler*):**
+  * Grade-wise monthly/admission fee lookup, remaining seat counts, and transport/scholarship FAQs.
+  * Priority parent scoring + conflict-free Campus Tour & Assessment booking (`admission` tour pass cards).
+* **Illustrative Pricing:**
+  * Pakistan: **PKR 55,000** setup + **PKR 22,000/month**
+  * International: **USD 1,100** setup + **USD 400/month**
+
 ---
 
 ## 2. Project Evolution & Everything Built So Far
@@ -78,10 +105,22 @@ Four high-intent niches were designed with clear offers, pricing tiers, workflow
     * `lead_score`: 0–100 score progress bar, tier badge, reply speed, and routing channel.
     * `property`: Real estate listing card with PKR/USD price, area size, installments, and Google Maps pin.
     * `viewing`: Confirmed property site tour card with date, time, and site location link.
+    * `food_order`: Direct kitchen order ticket card with items, Delivery/Pickup, ETA, and total.
+    * `salon_booking`: Salon reservation pass card with treatment, stylist, date/time, and price.
+    * `admission`: School campus tour pass card with student, grade, campus, transport, and fee.
+    * `kb_answer`: Matched Knowledge Base FAQ card with doc code and BM25 relevance score.
+    * `followup`: Timed follow-up step card (`+1h`, `+24h`, `+3d`) showing progress.
+    * `broadcast`: Segmented broadcast offer card with campaign ID and target segment.
 
-### Phase 4: Extended Niches (Real Estate Lead Qualifier)
-* Added **Niche 4: Real Estate Lead Qualifier & Viewing Desk** (`RealEstatePage.jsx`, `realestate_properties` & `realestate_leads` SQLite tables, `/api/realestate/*` endpoints, and `handleRealEstateMessage` / `realEstateAvailableSlots` in `server/aiEngine.js`).
-* Extended ROI Calculator, 1-Click Proposal Generator, 30-Second Prospect Rebrander, n8n Blueprints, Sales Call Cheat Sheet, and English/Roman Urdu support for Real Estate.
+### Phase 4: Extended Niches & Phase 1 Growth Features
+* Added **Niche 4: Real Estate Lead Qualifier & Viewing Desk** (`RealEstatePage.jsx`, `realestate_properties` & `realestate_leads`, `/api/realestate/*`).
+* Added **Niche 5: Restaurant & Cloud Kitchen Orders** (`RestaurantPage.jsx`, `restaurant_menu` & `restaurant_orders`, `/api/restaurant/*`).
+* Added **Niche 6: Salon & Spa Booking Bot** (`SalonPage.jsx`, `salon_services`, `salon_bookings` & `salon_threads`, `/api/salon/*`).
+* Added **Niche 7: School Admissions Inquiry Bot** (`SchoolPage.jsx`, `school_programs` & `school_inquiries`, `/api/school/*`).
+* **Knowledge Base Upload (BM25 Retrieval):** Pure-JS Okapi BM25 engine (`server/kb.js`) indexes pasted or uploaded `.txt`/`.md`/`.csv` client FAQs (`knowledge_docs`) and grounds all 7 bots offline (or feeds context to Gemini/OpenAI when enabled).
+* **Follow-Up Sequences (`+1h / +24h / +3d`):** Enrolls unanswered leads (`followup_sequences`), visualizes the 3-step timeline, dispatches timed WhatsApp nudges, and auto-stops whenever a customer replies.
+* **Broadcast Campaigns:** Segments contacts across SQLite (`broadcast_campaigns`), dispatches templated offers, and tracks the Sent → Delivered → Read → Replied → Converted funnel.
+* Extended ROI Calculator, 1-Click Proposal Generator, 30-Second Prospect Rebrander, n8n Blueprints, Sales Call Cheat Sheet, and English/Roman Urdu support across all 7 niches.
 
 ---
 
@@ -99,7 +138,8 @@ d:\laragon\www\ideas\
 ├── server/
 │   ├── index.js                      # Express REST API & static SPA server
 │   ├── db.js                         # node:sqlite schema, seeding & prospect overrides
-│   ├── aiEngine.js                   # COD, Clinic & Agency engines + optional LLM caller
+│   ├── aiEngine.js                   # 7 niche bots, follow-up dispatcher & LLM caller
+│   ├── kb.js                         # Pure-JS Okapi BM25 retrieval engine
 │   └── test.js                       # End-to-end API & workflow integration tests
 └── src/
     ├── main.jsx                      # React root mount
@@ -119,6 +159,10 @@ d:\laragon\www\ideas\
         ├── ClinicPage.jsx            # Niche 2: Clinic AI Receptionist & Slot Calendar
         ├── AgencyPage.jsx            # Niche 3: Agency Speed-to-Lead & Multi-Client Ops
         ├── RealEstatePage.jsx        # Niche 4: Real Estate Qualifier & Viewing Desk
+        ├── RestaurantPage.jsx        # Niche 5: Restaurant & Cloud Kitchen Direct Orders
+        ├── SalonPage.jsx             # Niche 6: Salon & Spa Booking Bot
+        ├── SchoolPage.jsx            # Niche 7: School Admissions Inquiry & Tour Bot
+        ├── ToolsPage.jsx             # Knowledge Base (BM25), Follow-Ups & Broadcasts
         └── BlueprintsPage.jsx        # Copyable n8n workflow JSON skeletons
 ```
 
@@ -140,6 +184,16 @@ d:\laragon\www\ideas\
 | `agency_leads` | Incoming ad leads (`need_answer`, `budget_answer`, `timeline_answer`, `score`, `tier`, `status`). |
 | `realestate_properties` | Property inventory (`prop_code`, `property_type`, `intent`, `location`, `area_size`, `price_pk`, `price_intl`, `map_url`). |
 | `realestate_leads` | Real estate inquiries, 3-step answers, `viewing_date`, `viewing_time`, `score`, `tier`, `status`. |
+| `restaurant_menu` | Kitchen menu catalog (`item_code`, `category`, `price_pk`, `price_intl`, `prep_mins`). |
+| `restaurant_orders` | Direct food orders (`order_type`, `items_summary`, `payment_method`, `prep_eta`, `status`). |
+| `salon_services` | Salon/spa treatments (`service_code`, `stylist`, `duration_mins`, `price_pk`, `price_intl`). |
+| `salon_bookings` | Reserved salon chair slots (`appt_date`, `appt_time`, `reminder_sent`, `status`). |
+| `salon_threads` | Salon conversation state and desk takeover flags (`bot_paused`). |
+| `school_programs` | Grade programs (`program_code`, `monthly_fee_pk`/`intl`, `admission_fee_pk`/`intl`, `seats_left`). |
+| `school_inquiries` | Parent admission inquiries, transport need, `tour_date`, `tour_time`, `score`, `status`. |
+| `knowledge_docs` | Uploaded/pasted client FAQs & policies (`doc_code`, `niche`, `title`, `content`) indexed by BM25. |
+| `followup_sequences` | `+1h`/`+24h`/`+3d` lead sequences (`seq_code`, `niche`, `thread_id`, `current_step`, `status`, `history_json`). |
+| `broadcast_campaigns` | Segmented WhatsApp broadcasts and delivery/read/reply/conversion funnel counters. |
 
 ---
 
@@ -174,6 +228,21 @@ d:\laragon\www\ideas\
   * `POST /api/realestate/leads` — Simulate Zameen/Property Portal or Meta ad property inquiry.
   * `POST /api/realestate/messages` — Qualify intent/location/budget, match property cards, and book viewing slots.
   * `POST /api/realestate/human-reply` & `POST /api/realestate/toggle-bot` — Advisor takeover.
+* **Niche 5 (Restaurant / Cloud Kitchen):**
+  * `GET /api/restaurant/state` — Menu catalog, orders, KPIs, messages, and webhook logs.
+  * `POST /api/restaurant/orders` — Start direct WhatsApp food order or menu chat.
+  * `POST /api/restaurant/messages` — Item selection, Delivery/Pickup, COD/Online checkout, and tracking.
+  * `POST /api/restaurant/advance`, `POST /api/restaurant/human-reply`, `POST /api/restaurant/toggle-bot`.
+* **Niche 6 (Salon & Spa):**
+  * `GET /api/salon/state` — Services, bookings, dynamic chair slots, threads, and KPIs.
+  * `POST /api/salon/leads`, `POST /api/salon/messages`, `POST /api/salon/reminder`, `POST /api/salon/human-reply`, `POST /api/salon/toggle-bot`.
+* **Niche 7 (School Admissions):**
+  * `GET /api/school/state` — Grade programs, inquiries, campus tour slots, KPIs, and logs.
+  * `POST /api/school/inquiries`, `POST /api/school/messages`, `POST /api/school/human-reply`, `POST /api/school/toggle-bot`.
+* **Growth Tools (KB, Follow-Up Sequences & Broadcasts):**
+  * `GET /api/kb/docs`, `POST /api/kb/docs`, `DELETE /api/kb/docs/:id`, `POST /api/kb/search` — Manage FAQs & run offline BM25 retrieval.
+  * `GET /api/followups/state`, `POST /api/followups/enroll`, `POST /api/followups/trigger`, `POST /api/followups/simulate-reply` — Manage `+1h / +24h / +3d` sequences with auto-stop on reply.
+  * `GET /api/broadcasts/state`, `POST /api/broadcasts`, `POST /api/broadcasts/advance` — Segmented WhatsApp offer broadcasts and conversion funnel.
 
 ---
 
@@ -202,7 +271,7 @@ npm run dev
 ```bash
 npm test
 ```
-Runs `server/test.js` against an ephemeral HTTP server, verifying Hub state, Prospect Rebranding, Roman Urdu replies, rich WhatsApp cards, COD order flows, Clinic slot conflict locking + medical guardrail, Agency 3-step scoring + client onboarding, Real Estate qualification + property card + viewing slot booking, and full reset/market toggling.
+Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Prospect Rebranding, Roman Urdu replies, rich WhatsApp cards, and full reset/market toggling.
 
 ### Optional Live AI Mode
 Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored locally in `data/demo.sqlite`).

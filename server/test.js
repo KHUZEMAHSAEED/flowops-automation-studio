@@ -46,6 +46,9 @@ try {
     re_city: 'Lahore',
     re_property_title: 'DHA Phase 8 Corner 1-Kanal Villa',
     re_property_price: 92000000,
+    rest_name: 'Spice Route Kitchen Lahore',
+    salon_name: 'GlamAura Studio DHA',
+    school_name: 'Oakridge Grammar Lahore',
   });
   const langRes = await req('POST', '/api/lang/toggle');
   assert.equal(langRes.lang_mode, 'ur');
@@ -153,6 +156,116 @@ try {
   assert.ok(reFinal.messages.some((m) => m.meta?.card?.type === 'viewing'));
   assert.ok(reFinal.messages.some((m) => m.sender === 'human'));
 
+  // 3c. Niche 5: Restaurant direct order -> item -> delivery -> pay -> advance -> takeover
+  const restOrder = await req('POST', '/api/restaurant/orders', { customer_name: 'Hamza' });
+  await req('POST', '/api/restaurant/messages', { thread_id: restOrder.order_code, text: 'Order Combo', button_id: 'food_add:FD-101' });
+  await req('POST', '/api/restaurant/messages', { thread_id: restOrder.order_code, text: 'Delivery', button_id: 'food_type:Delivery' });
+  await req('POST', '/api/restaurant/messages', { thread_id: restOrder.order_code, text: 'COD', button_id: 'food_pay:Cash on Delivery' });
+  await req('POST', '/api/restaurant/advance', { order_code: restOrder.order_code });
+  await req('POST', '/api/restaurant/human-reply', { thread_id: restOrder.order_code, text: 'Rider 10 min mein pohnch raha hai.' });
+  await req('POST', '/api/restaurant/toggle-bot', { thread_id: restOrder.order_code, paused: 0 });
+  const restState = await req('GET', `/api/restaurant/state?thread_id=${restOrder.order_code}`);
+  assert.equal(restState.market.rest_name, 'Spice Route Kitchen Lahore');
+  const rOrd = restState.orders.find((o) => o.order_code === restOrder.order_code);
+  assert.equal(rOrd.status, 'Out for Delivery');
+  assert.ok(restState.messages.some((m) => m.meta?.card?.type === 'food_order'));
+
+  // 3d. Niche 6: Salon lead -> pick service -> book slot -> reminder -> confirm -> takeover
+  const salLead = await req('POST', '/api/salon/leads', { client_name: 'Zara' });
+  const salBefore = await req('GET', `/api/salon/state?thread_id=${salLead.thread_id}`);
+  assert.equal(salBefore.market.salon_name, 'GlamAura Studio DHA');
+  const salSlot = salBefore.open_slots[0];
+  await req('POST', '/api/salon/messages', { thread_id: salLead.thread_id, text: 'Keratin', button_id: 'salon_svc:1' });
+  await req('POST', '/api/salon/messages', {
+    thread_id: salLead.thread_id,
+    text: `Tomorrow ${salSlot}`,
+    button_id: `salon_slot:${salBefore.tomorrow}|${salSlot}`,
+  });
+  const salMid = await req('GET', `/api/salon/state?thread_id=${salLead.thread_id}`);
+  assert.ok(!salMid.open_slots.includes(salSlot));
+  assert.ok(salMid.messages.some((m) => m.meta?.card?.type === 'salon_booking'));
+  const latestSal = salMid.bookings[0];
+  await req('POST', '/api/salon/reminder', { booking_code: latestSal.booking_code, thread_id: salLead.thread_id });
+  await req('POST', '/api/salon/messages', { thread_id: salLead.thread_id, text: 'Confirm', button_id: `salon_confirm:${latestSal.booking_code}` });
+  await req('POST', '/api/salon/human-reply', { thread_id: salLead.thread_id, text: 'Reception se confirm ho gaya.' });
+  await req('POST', '/api/salon/toggle-bot', { thread_id: salLead.thread_id, paused: 0 });
+  const salFinal = await req('GET', `/api/salon/state?thread_id=${salLead.thread_id}`);
+  assert.equal(salFinal.bookings.find((b) => b.booking_code === latestSal.booking_code).status, 'Confirmed (Reminder)');
+
+  // 3e. Niche 7: School admission inquiry -> grade -> transport -> tour slot -> takeover
+  const schLead = await req('POST', '/api/school/inquiries', { parent_name: 'Mrs. Hina', student_name: 'Ayan' });
+  const schBefore = await req('GET', `/api/school/state?thread_id=${schLead.inquiry_code}`);
+  assert.equal(schBefore.market.school_name, 'Oakridge Grammar Lahore');
+  const schSlot = schBefore.open_slots[0];
+  await req('POST', '/api/school/messages', { thread_id: schLead.inquiry_code, text: 'Primary', button_id: 'school_grade:GR-PRIM' });
+  await req('POST', '/api/school/messages', { thread_id: schLead.inquiry_code, text: 'Yes Van', button_id: 'school_transport:Yes (School Van)' });
+  await req('POST', '/api/school/messages', {
+    thread_id: schLead.inquiry_code,
+    text: `Tour ${schSlot}`,
+    button_id: `school_tour:${schBefore.tomorrow}|${schSlot}`,
+  });
+  await req('POST', '/api/school/human-reply', { thread_id: schLead.inquiry_code, text: 'Admissions desk gate 1 par hai.' });
+  await req('POST', '/api/school/toggle-bot', { thread_id: schLead.inquiry_code, paused: 0 });
+  const schFinal = await req('GET', `/api/school/state?thread_id=${schLead.inquiry_code}`);
+  const sRow = schFinal.inquiries.find((i) => i.inquiry_code === schLead.inquiry_code);
+  assert.equal(sRow.status, 'Tour Booked');
+  assert.ok(!schFinal.open_slots.includes(schSlot));
+  assert.ok(schFinal.messages.some((m) => m.meta?.card?.type === 'admission'));
+
+  // 3f. Knowledge Base BM25 upload, search, delete & live bot retrieval across niches
+  const kbDoc = await req('POST', '/api/kb/docs', {
+    niche: 'cod',
+    title: 'Warranty & Cashback FAQ',
+    content: 'Gold Warranty: Every Pulse Smartwatch carries a 12-month official replacement warranty for battery and screen.\n\nCashback Bonus: Prepay via Raast for 5% instant cashback.',
+  });
+  assert.ok(kbDoc.chunk_count >= 2);
+  const kbSearch = await req('POST', '/api/kb/search', { niche: 'cod', query: 'replacement warranty for smartwatch' });
+  assert.ok(kbSearch.hits.length > 0 && kbSearch.hits[0].title.includes('Warranty'));
+
+  // Test COD bot answering directly from KB + School bot answering Sibling Discount from seeded KB-104
+  await req('POST', '/api/cod/messages', { thread_id: newOrder.order_code, text: 'What is the open parcel exchange policy?' });
+  const codKbState = await req('GET', `/api/cod/state?thread_id=${newOrder.order_code}`);
+  assert.ok(codKbState.messages.some((m) => m.meta?.card?.type === 'kb_answer'));
+
+  const schKbLead = await req('POST', '/api/school/inquiries', { parent_name: 'Mrs. Zara', student_name: 'Bilal' });
+  await req('POST', '/api/school/messages', { thread_id: schKbLead.inquiry_code, text: 'What is the sibling discount?' });
+  const schKbState = await req('GET', `/api/school/state?thread_id=${schKbLead.inquiry_code}`);
+  assert.ok(schKbState.messages.some((m) => m.meta?.card?.type === 'kb_answer' && m.body.includes('15%')));
+
+  const kbDocsList = await req('GET', '/api/kb/docs');
+  assert.ok(kbDocsList.docs.length >= 5);
+  await req('DELETE', `/api/kb/docs/${kbDoc.id}`);
+
+  // 3g. Follow-up Sequences (+1h/+24h/+3d) enroll, trigger, and auto-stop on reply
+  const seqEnroll = await req('POST', '/api/followups/enroll', {
+    niche: 'cod',
+    thread_id: newOrder.order_code,
+    recipient_name: 'Ali',
+    phone: '+92 300 0000000',
+  });
+  const seqTrig = await req('POST', '/api/followups/trigger', { seq_code: seqEnroll.seq_code });
+  assert.equal(seqTrig.result.step, '+1h');
+  const codAfterSeq = await req('GET', `/api/cod/state?thread_id=${newOrder.order_code}`);
+  assert.ok(codAfterSeq.messages.some((m) => m.meta?.card?.type === 'followup' && m.meta?.card?.step_offset === '+1h'));
+
+  await req('POST', '/api/followups/simulate-reply', { seq_code: seqEnroll.seq_code, text: 'Yes please confirm!' });
+  const fupState = await req('GET', '/api/followups/state');
+  const seqRow = fupState.sequences.find((s) => s.seq_code === seqEnroll.seq_code);
+  assert.equal(seqRow.status, 'Replied (Stopped)');
+
+  // 3h. Broadcast Campaigns create + funnel advance
+  const cmpRes = await req('POST', '/api/broadcasts', {
+    title: 'Flash Friday Deal',
+    segment: 'COD Abandoned Carts',
+    template_body: 'Assalam-o-Alaikum! Enjoy free COD delivery today only.',
+    send_now: true,
+  });
+  await req('POST', '/api/broadcasts/advance', { campaign_code: cmpRes.campaign_code });
+  const bcState = await req('GET', '/api/broadcasts/state');
+  const cmpRow = bcState.campaigns.find((c) => c.campaign_code === cmpRes.campaign_code);
+  assert.equal(cmpRow.status, 'Completed');
+  assert.ok(cmpRow.converted_count >= 5 && cmpRow.est_revenue > 0);
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');
@@ -160,10 +273,22 @@ try {
   assert.equal(hubIntl.market.currency, 'USD');
   assert.equal(hubIntl.market.is_rebranded, false);
   assert.ok(hubIntl.counts.realestate_leads >= 3);
+  assert.ok(hubIntl.counts.restaurant_orders >= 3);
+  assert.ok(hubIntl.counts.salon_bookings >= 2);
+  assert.ok(hubIntl.counts.school_inquiries >= 3);
+  assert.ok(hubIntl.counts.knowledge_docs >= 4);
+  assert.ok(hubIntl.counts.followup_sequences >= 4);
+  assert.ok(hubIntl.counts.broadcast_campaigns >= 2);
 
   const reIntl = await req('GET', '/api/realestate/state');
   assert.equal(reIntl.market.currency, 'USD');
   assert.ok(reIntl.properties.some((p) => p.location.includes('Dubai')));
+  const restIntl = await req('GET', '/api/restaurant/state');
+  assert.equal(restIntl.market.currency, 'USD');
+  const salIntl = await req('GET', '/api/salon/state');
+  assert.equal(salIntl.market.currency, 'USD');
+  const schIntl = await req('GET', '/api/school/state');
+  assert.equal(schIntl.market.currency, 'USD');
 
   const t2 = await req('POST', '/api/market/toggle');
   assert.equal(t2.market_mode, 'pk');
@@ -172,6 +297,18 @@ try {
   const reReset = await req('GET', '/api/realestate/state');
   assert.equal(reReset.leads.length, 3);
   assert.equal(reReset.market.is_rebranded, false);
+  const restReset = await req('GET', '/api/restaurant/state');
+  assert.equal(restReset.orders.length, 3);
+  const salReset = await req('GET', '/api/salon/state');
+  assert.equal(salReset.bookings.length, 2);
+  const schReset = await req('GET', '/api/school/state');
+  assert.equal(schReset.inquiries.length, 3);
+  const kbReset = await req('GET', '/api/kb/docs');
+  assert.equal(kbReset.docs.length, 4);
+  const fupReset = await req('GET', '/api/followups/state');
+  assert.equal(fupReset.sequences.length, 4);
+  const bcReset = await req('GET', '/api/broadcasts/state');
+  assert.equal(bcReset.campaigns.length, 2);
 
   console.log('ALL_NODE_EXPRESS_API_TESTS_PASSED');
 } finally {

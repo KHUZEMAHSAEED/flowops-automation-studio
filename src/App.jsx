@@ -7,11 +7,15 @@ import CodPage from './pages/CodPage.jsx';
 import ClinicPage from './pages/ClinicPage.jsx';
 import AgencyPage from './pages/AgencyPage.jsx';
 import RealEstatePage from './pages/RealEstatePage.jsx';
+import RestaurantPage from './pages/RestaurantPage.jsx';
+import SalonPage from './pages/SalonPage.jsx';
+import SchoolPage from './pages/SchoolPage.jsx';
+import ToolsPage from './pages/ToolsPage.jsx';
 import BlueprintsPage from './pages/BlueprintsPage.jsx';
 
 function readRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '');
-  return ['cod', 'clinic', 'agency', 'realestate', 'blueprints'].includes(hash) ? hash : 'hub';
+  return ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'blueprints'].includes(hash) ? hash : 'hub';
 }
 
 export default function App() {
@@ -88,10 +92,10 @@ export default function App() {
 
           <nav className="nav-links">
             <button type="button" className={`nav-link ${route === 'hub' ? 'active' : ''}`} onClick={() => navigate('hub')}>
-              Demo Hub
+              Hub
             </button>
             <button type="button" className={`nav-link ${route === 'cod' ? 'active' : ''}`} onClick={() => navigate('cod')}>
-              1. COD Stores
+              1. COD
             </button>
             <button type="button" className={`nav-link ${route === 'clinic' ? 'active' : ''}`} onClick={() => navigate('clinic')}>
               2. Clinics
@@ -102,12 +106,24 @@ export default function App() {
             <button type="button" className={`nav-link ${route === 'realestate' ? 'active' : ''}`} onClick={() => navigate('realestate')}>
               4. Real Estate
             </button>
+            <button type="button" className={`nav-link ${route === 'restaurant' ? 'active' : ''}`} onClick={() => navigate('restaurant')}>
+              5. Kitchen
+            </button>
+            <button type="button" className={`nav-link ${route === 'salon' ? 'active' : ''}`} onClick={() => navigate('salon')}>
+              6. Salon
+            </button>
+            <button type="button" className={`nav-link ${route === 'school' ? 'active' : ''}`} onClick={() => navigate('school')}>
+              7. School
+            </button>
+            <button type="button" className={`nav-link ${route === 'tools' ? 'active' : ''}`} onClick={() => navigate('tools')}>
+              KB &amp; Growth
+            </button>
             <button
               type="button"
               className={`nav-link ${route === 'blueprints' ? 'active' : ''}`}
               onClick={() => navigate('blueprints')}
             >
-              n8n Blueprints
+              n8n
             </button>
           </nav>
 
@@ -142,6 +158,10 @@ export default function App() {
         {route === 'clinic' && <ClinicPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'agency' && <AgencyPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'realestate' && <RealEstatePage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
+        {route === 'restaurant' && <RestaurantPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
+        {route === 'salon' && <SalonPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
+        {route === 'school' && <SchoolPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
+        {route === 'tools' && <ToolsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'blueprints' && <BlueprintsPage onNavigate={navigate} onToast={showToastMsg} />}
       </main>
 
