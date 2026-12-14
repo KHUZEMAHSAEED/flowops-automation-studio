@@ -5,6 +5,7 @@ import {
   APP_ROOT,
   addMessage,
   clearProspectOverrides,
+  currentWorkspaceId,
   effectiveMarketConfig,
   formatMoney,
   getAllSettings,
@@ -17,10 +18,13 @@ import {
   hasSecretSetting,
   logConnectorEvent,
   logWebhook,
+  marketConfig,
   nowStamp,
   plain,
   plainAll,
+  runWithWorkspace,
   seedDemoData,
+  seedWorkspaceOperationalData,
   setSetting,
   tomorrowDate,
 } from './db.js';
@@ -69,6 +73,11 @@ import {
   markPaymentLinkPaid,
   recordBuyerRiskOutcome,
 } from './payments.js';
+import {
+  createGoogleCalendarEvent,
+  listGoogleSyncEvents,
+  syncRowToGoogleSheet,
+} from './googleSync.js';
 import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
 import {
   dispatchAlert,
@@ -85,7 +94,7 @@ function registerTakeoverRoutes(app, prefix, niche, table, codeCol, eventPrefix)
     if (!thread_id || !String(text).trim()) {
       return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
     }
-    getDb().prepare(`UPDATE ${table} SET bot_paused = 1 WHERE ${codeCol} = ?`).run(thread_id);
+    getDb().prepare(`UPDATE ${table} SET bot_paused = 1 WHERE workspace_id = ? AND ${codeCol} = ?`).run(currentWorkspaceId(), thread_id);
     addMessage(niche, thread_id, 'human', String(text).trim());
     logWebhook(niche, `${eventPrefix}.human_replied`, 'outbound', { thread_id, message: String(text).trim() });
     res.json({ ok: true });
@@ -93,7 +102,7 @@ function registerTakeoverRoutes(app, prefix, niche, table, codeCol, eventPrefix)
 
   app.post(`${prefix}/toggle-bot`, (req, res) => {
     const { thread_id = '', paused = 0 } = req.body || {};
-    getDb().prepare(`UPDATE ${table} SET bot_paused = ? WHERE ${codeCol} = ?`).run(paused ? 1 : 0, thread_id);
+    getDb().prepare(`UPDATE ${table} SET bot_paused = ? WHERE workspace_id = ? AND ${codeCol} = ?`).run(paused ? 1 : 0, currentWorkspaceId(), thread_id);
     res.json({ ok: true });
   });
 }
@@ -155,6 +164,30 @@ export function createApp(options = {}) {
   app.use('/api', apiLimiter);
   app.use('/api/auth', authLimiter);
 
+  // Row-level multi-tenant workspace binding (header X-Workspace-Id or active_workspace_id)
+  app.use('/api', (req, res, next) => {
+    const db = getDb();
+    let wsId = Number(getSetting('active_workspace_id', '1')) || 1;
+    const headerWs = req.get('x-workspace-id');
+    if (headerWs !== undefined && String(headerWs).trim() !== '') {
+      const requestedId = Number(headerWs);
+      const ws = Number.isFinite(requestedId) && requestedId > 0
+        ? plain(db.prepare('SELECT id, owner_id, is_private FROM workspaces WHERE id = ?').get(requestedId))
+        : null;
+      if (!ws) {
+        return sendError(res, 404, 'Workspace not found', 'NOT_FOUND');
+      }
+      if (Number(ws.is_private) === 1) {
+        const user = extractAuthUser(req);
+        if (!user || Number(ws.owner_id) !== Number(user.id)) {
+          return sendError(res, 403, 'Access denied to private workspace', 'FORBIDDEN');
+        }
+      }
+      wsId = Number(ws.id);
+    }
+    return runWithWorkspace(wsId, () => next());
+  });
+
   app.get('/api/health', (_req, res) => {
     const db = getDb();
     const row = db.prepare('SELECT 1 AS alive').get();
@@ -172,9 +205,10 @@ export function createApp(options = {}) {
   // Global Hub & Settings
   app.get('/api/hub', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const settings = getAllSettings();
     const mkt = effectiveMarketConfig();
-    const activeWs = plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(Number(settings.active_workspace_id || 1)));
+    const activeWs = plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(wsId));
     res.json({
       ok: true,
       settings: {
@@ -183,22 +217,22 @@ export function createApp(options = {}) {
         lang_mode: settings.lang_mode || 'en',
         ai_provider: settings.ai_provider,
         ai_configured: hasSecretSetting('ai_api_key') || Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY),
-        active_workspace_id: Number(settings.active_workspace_id || 1),
+        active_workspace_id: wsId,
       },
       active_workspace: sanitizeWorkspace(activeWs),
       market: mkt,
       counts: {
-        cod_orders: db.prepare('SELECT COUNT(*) AS c FROM cod_orders').get().c,
-        clinic_appointments: db.prepare('SELECT COUNT(*) AS c FROM clinic_appointments').get().c,
-        agency_clients: db.prepare('SELECT COUNT(*) AS c FROM agency_clients').get().c,
-        agency_leads: db.prepare('SELECT COUNT(*) AS c FROM agency_leads').get().c,
-        realestate_leads: db.prepare('SELECT COUNT(*) AS c FROM realestate_leads').get().c,
-        restaurant_orders: db.prepare('SELECT COUNT(*) AS c FROM restaurant_orders').get().c,
-        salon_bookings: db.prepare('SELECT COUNT(*) AS c FROM salon_bookings').get().c,
-        school_inquiries: db.prepare('SELECT COUNT(*) AS c FROM school_inquiries').get().c,
-        knowledge_docs: db.prepare('SELECT COUNT(*) AS c FROM knowledge_docs').get().c,
-        followup_sequences: db.prepare("SELECT COUNT(*) AS c FROM followup_sequences WHERE status = 'Active'").get().c,
-        broadcast_campaigns: db.prepare('SELECT COUNT(*) AS c FROM broadcast_campaigns').get().c,
+        cod_orders: db.prepare('SELECT COUNT(*) AS c FROM cod_orders WHERE workspace_id = ?').get(wsId).c,
+        clinic_appointments: db.prepare('SELECT COUNT(*) AS c FROM clinic_appointments WHERE workspace_id = ?').get(wsId).c,
+        agency_clients: db.prepare('SELECT COUNT(*) AS c FROM agency_clients WHERE workspace_id = ?').get(wsId).c,
+        agency_leads: db.prepare('SELECT COUNT(*) AS c FROM agency_leads WHERE workspace_id = ?').get(wsId).c,
+        realestate_leads: db.prepare('SELECT COUNT(*) AS c FROM realestate_leads WHERE workspace_id = ?').get(wsId).c,
+        restaurant_orders: db.prepare('SELECT COUNT(*) AS c FROM restaurant_orders WHERE workspace_id = ?').get(wsId).c,
+        salon_bookings: db.prepare('SELECT COUNT(*) AS c FROM salon_bookings WHERE workspace_id = ?').get(wsId).c,
+        school_inquiries: db.prepare('SELECT COUNT(*) AS c FROM school_inquiries WHERE workspace_id = ?').get(wsId).c,
+        knowledge_docs: db.prepare('SELECT COUNT(*) AS c FROM knowledge_docs WHERE workspace_id = ?').get(wsId).c,
+        followup_sequences: db.prepare("SELECT COUNT(*) AS c FROM followup_sequences WHERE workspace_id = ? AND status = 'Active'").get(wsId).c,
+        broadcast_campaigns: db.prepare('SELECT COUNT(*) AS c FROM broadcast_campaigns WHERE workspace_id = ?').get(wsId).c,
       },
     });
   });
@@ -363,9 +397,10 @@ export function createApp(options = {}) {
   // ==================== NICHE 1: COD E-COMMERCE ====================
   app.get('/api/cod/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
-    const orders = plainAll(db.prepare('SELECT * FROM cod_orders ORDER BY id DESC').all()).map((o) => ({
+    const orders = plainAll(db.prepare('SELECT * FROM cod_orders WHERE workspace_id = ? ORDER BY id DESC').all(wsId)).map((o) => ({
       ...o,
       risk: evaluateCodOrderRisk({
         phone: o.phone,
@@ -431,9 +466,10 @@ export function createApp(options = {}) {
     const status = isAbandoned ? 'Abandoned Cart' : 'Pending Confirmation';
     const tracking = isAbandoned ? 'CART-DROP' : 'PENDING';
 
+    const wsId = currentWorkspaceId();
     db.prepare(
-      'INSERT INTO cod_orders (order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, bot_paused, rto_saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
-    ).run(orderCode, customerName, phone, city, address, product.name, qty, total, mkt.currency, mkt.cod_courier, tracking, status, nowStamp());
+      'INSERT INTO cod_orders (workspace_id, order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, bot_paused, rto_saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
+    ).run(wsId, orderCode, customerName, phone, city, address, product.name, qty, total, mkt.currency, mkt.cod_courier, tracking, status, nowStamp());
 
     if (isAbandoned) {
       logWebhook('cod', 'shopify.checkout/abandoned', 'inbound', { order_code: orderCode, customer: customerName, amount: total, currency: mkt.currency });
@@ -476,7 +512,7 @@ export function createApp(options = {}) {
   app.post('/api/cod/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
     if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
-    getDb().prepare('UPDATE cod_orders SET bot_paused = 1 WHERE order_code = ?').run(thread_id);
+    getDb().prepare('UPDATE cod_orders SET bot_paused = 1 WHERE workspace_id = ? AND order_code = ?').run(currentWorkspaceId(), thread_id);
     addMessage('cod', thread_id, 'human', text.trim());
     logWebhook('cod', 'dashboard.human_agent_replied', 'outbound', { order_code: thread_id, message: text.trim() });
     res.json({ ok: true });
@@ -484,20 +520,21 @@ export function createApp(options = {}) {
 
   app.post('/api/cod/toggle-bot', (req, res) => {
     const { thread_id = '', paused = 0 } = req.body || {};
-    getDb().prepare('UPDATE cod_orders SET bot_paused = ? WHERE order_code = ?').run(paused ? 1 : 0, thread_id);
+    getDb().prepare('UPDATE cod_orders SET bot_paused = ? WHERE workspace_id = ? AND order_code = ?').run(paused ? 1 : 0, currentWorkspaceId(), thread_id);
     res.json({ ok: true });
   });
 
   app.post('/api/cod/dispatch', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const { order_code = '' } = req.body || {};
-    const order = plain(db.prepare('SELECT * FROM cod_orders WHERE order_code = ?').get(order_code));
+    const order = plain(db.prepare('SELECT * FROM cod_orders WHERE workspace_id = ? AND order_code = ?').get(wsId, order_code));
     if (order) {
       const tracking =
         order.tracking_code === 'PENDING' || order.tracking_code === 'CART-DROP'
           ? `PX-${randomInt(100000, 999999)}`
           : order.tracking_code;
-      db.prepare("UPDATE cod_orders SET status = 'Dispatched', tracking_code = ? WHERE order_code = ?").run(tracking, order_code);
+      db.prepare("UPDATE cod_orders SET status = 'Dispatched', tracking_code = ? WHERE workspace_id = ? AND order_code = ?").run(tracking, wsId, order_code);
       addMessage(
         'cod',
         order_code,
@@ -523,12 +560,13 @@ export function createApp(options = {}) {
   // ==================== NICHE 2: CLINICS ====================
   app.get('/api/clinic/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
     const tomorrow = tomorrowDate();
     const services = plainAll(db.prepare('SELECT * FROM clinic_services ORDER BY id ASC').all());
-    const appointments = plainAll(db.prepare('SELECT * FROM clinic_appointments ORDER BY id DESC').all());
-    const threads = plainAll(db.prepare('SELECT * FROM clinic_threads ORDER BY updated_at DESC').all());
+    const appointments = plainAll(db.prepare('SELECT * FROM clinic_appointments WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
+    const threads = plainAll(db.prepare('SELECT * FROM clinic_threads WHERE workspace_id = ? ORDER BY updated_at DESC').all(wsId));
     const threadId = String(req.query.thread_id || threads[0]?.thread_id || 'CLINIC-DEMO');
     const activeThread = threads.find((t) => t.thread_id === threadId) || null;
     const messages = getMessages('clinic', threadId);
@@ -580,7 +618,9 @@ export function createApp(options = {}) {
     const inquiry = String(body.inquiry || 'Hi, saw your ad for Laser Teeth Whitening. What are the charges and do you have a slot tomorrow?').trim();
     const threadId = `PT-${randomInt(200, 999)}`;
 
-    db.prepare('INSERT INTO clinic_threads (thread_id, patient_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    const wsId = currentWorkspaceId();
+    db.prepare('INSERT INTO clinic_threads (workspace_id, thread_id, patient_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      wsId,
       threadId,
       patientName,
       phone,
@@ -597,7 +637,7 @@ export function createApp(options = {}) {
   app.post('/api/clinic/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
     if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
-    getDb().prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), thread_id);
+    getDb().prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE workspace_id = ? AND thread_id = ?').run(nowStamp(), currentWorkspaceId(), thread_id);
     addMessage('clinic', thread_id, 'human', text.trim());
     logWebhook('clinic', 'reception.human_replied', 'outbound', { thread_id, message: text.trim() });
     res.json({ ok: true });
@@ -605,16 +645,17 @@ export function createApp(options = {}) {
 
   app.post('/api/clinic/toggle-bot', (req, res) => {
     const { thread_id = '', paused = 0 } = req.body || {};
-    getDb().prepare('UPDATE clinic_threads SET bot_paused = ? WHERE thread_id = ?').run(paused ? 1 : 0, thread_id);
+    getDb().prepare('UPDATE clinic_threads SET bot_paused = ? WHERE workspace_id = ? AND thread_id = ?').run(paused ? 1 : 0, currentWorkspaceId(), thread_id);
     res.json({ ok: true });
   });
 
   app.post('/api/clinic/reminder', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const { booking_code = '', thread_id = 'CLINIC-DEMO' } = req.body || {};
-    const appt = plain(db.prepare('SELECT * FROM clinic_appointments WHERE booking_code = ?').get(booking_code));
+    const appt = plain(db.prepare('SELECT * FROM clinic_appointments WHERE workspace_id = ? AND booking_code = ?').get(wsId, booking_code));
     if (appt) {
-      db.prepare('UPDATE clinic_appointments SET reminder_sent = 1 WHERE booking_code = ?').run(booking_code);
+      db.prepare('UPDATE clinic_appointments SET reminder_sent = 1 WHERE workspace_id = ? AND booking_code = ?').run(wsId, booking_code);
       addMessage(
         'clinic',
         thread_id,
@@ -633,17 +674,18 @@ export function createApp(options = {}) {
   // ==================== NICHE 3: MARKETING AGENCIES ====================
   app.get('/api/agency/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
-    const clients = plainAll(db.prepare('SELECT * FROM agency_clients ORDER BY id ASC').all());
+    const clients = plainAll(db.prepare('SELECT * FROM agency_clients WHERE workspace_id = ? ORDER BY id ASC').all(wsId));
     const clientId = Number(req.query.client_id || 0);
 
     const allLeads = plainAll(
       db
         .prepare(
-          'SELECT l.*, c.name AS client_name, c.routing_channel, c.currency FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id ORDER BY l.id DESC'
+          'SELECT l.*, c.name AS client_name, c.routing_channel, c.currency FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id AND c.workspace_id = l.workspace_id WHERE l.workspace_id = ? ORDER BY l.id DESC'
         )
-        .all()
+        .all(wsId)
     );
     const leads = clientId > 0 ? allLeads.filter((l) => Number(l.client_id) === clientId) : allLeads;
     const threadId = String(req.query.thread_id || leads[0]?.lead_code || 'LD-801');
@@ -684,24 +726,26 @@ export function createApp(options = {}) {
 
   app.post('/api/agency/leads', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mode = getSetting('market_mode', 'pk');
     const isUr = getSetting('lang_mode', 'en') === 'ur';
     const mkt = effectiveMarketConfig();
     const body = req.body || {};
-    const clientId = Number(body.client_id || 1);
+    const firstClient = plain(db.prepare('SELECT id FROM agency_clients WHERE workspace_id = ? ORDER BY id ASC LIMIT 1').get(wsId));
+    const clientId = Number(body.client_id || firstClient?.id || 0);
     const leadName = String(body.lead_name || (mode === 'pk' ? 'Zeeshan Haider' : 'Nathaniel Cole')).trim();
     const phone = String(body.phone || mkt.phone_placeholder).trim();
     const source = String(body.source || 'Meta Lead Ad').trim();
     const note = String(body.inquiry_note || 'High-intent offer ad').trim();
 
-    const client = plain(db.prepare('SELECT * FROM agency_clients WHERE id = ?').get(clientId));
+    const client = plain(db.prepare('SELECT * FROM agency_clients WHERE id = ? AND workspace_id = ?').get(clientId, wsId));
     if (!client) return res.status(404).json({ ok: false, error: 'Client not found' });
 
     const leadCode = `LD-${randomInt(810, 999)}`;
     const speed = randomInt(4, 8);
     db.prepare(
-      'INSERT INTO agency_leads (lead_code, client_id, lead_name, phone, source, inquiry_note, score, tier, status, response_seconds, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)'
-    ).run(leadCode, clientId, leadName, phone, source, note, 'Qualifying', 'Qualifying', speed, nowStamp());
+      'INSERT INTO agency_leads (workspace_id, lead_code, client_id, lead_name, phone, source, inquiry_note, score, tier, status, response_seconds, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)'
+    ).run(wsId, leadCode, clientId, leadName, phone, source, note, 'Qualifying', 'Qualifying', speed, nowStamp());
 
     logWebhook('agency', 'meta.leadgen.received', 'inbound', { client: client.name, lead_code: leadCode, lead_name: leadName, source });
 
@@ -747,11 +791,12 @@ export function createApp(options = {}) {
     const routing = String(body.routing_channel || 'Client WhatsApp + Google Sheet').trim();
     const slug = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${randomInt(10, 99)}`;
 
+    const wsId = currentWorkspaceId();
     const result = db
       .prepare(
-        'INSERT INTO agency_clients (slug, name, industry, market, monthly_retainer, currency, ad_spend, routing_channel, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO agency_clients (workspace_id, slug, name, industry, market, monthly_retainer, currency, ad_spend, routing_channel, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .run(slug, name, industry, mkt.cod_cities[0], retainer, mkt.currency, adSpend, routing, 'Active', nowStamp());
+      .run(wsId, slug, name, industry, mkt.cod_cities[0], retainer, mkt.currency, adSpend, routing, 'Active', nowStamp());
 
     const newId = Number(result.lastInsertRowid);
     logWebhook('agency', 'agency.client.auto_onboarded', 'outbound', {
@@ -767,7 +812,7 @@ export function createApp(options = {}) {
   app.post('/api/agency/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
     if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
-    getDb().prepare('UPDATE agency_leads SET bot_paused = 1 WHERE lead_code = ?').run(thread_id);
+    getDb().prepare('UPDATE agency_leads SET bot_paused = 1 WHERE workspace_id = ? AND lead_code = ?').run(currentWorkspaceId(), thread_id);
     addMessage('agency', thread_id, 'human', text.trim());
     logWebhook('agency', 'agency.account_manager_replied', 'outbound', { lead_code: thread_id, message: text.trim() });
     res.json({ ok: true });
@@ -775,18 +820,19 @@ export function createApp(options = {}) {
 
   app.post('/api/agency/toggle-bot', (req, res) => {
     const { thread_id = '', paused = 0 } = req.body || {};
-    getDb().prepare('UPDATE agency_leads SET bot_paused = ? WHERE lead_code = ?').run(paused ? 1 : 0, thread_id);
+    getDb().prepare('UPDATE agency_leads SET bot_paused = ? WHERE workspace_id = ? AND lead_code = ?').run(paused ? 1 : 0, currentWorkspaceId(), thread_id);
     res.json({ ok: true });
   });
 
   // ==================== NICHE 4: REAL ESTATE ====================
   app.get('/api/realestate/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
     const tomorrow = tomorrowDate();
     const properties = plainAll(db.prepare('SELECT * FROM realestate_properties ORDER BY id ASC').all());
-    const leads = plainAll(db.prepare('SELECT * FROM realestate_leads ORDER BY id DESC').all());
+    const leads = plainAll(db.prepare('SELECT * FROM realestate_leads WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
     const threadId = String(req.query.thread_id || leads[0]?.lead_code || 'RE-501');
     const messages = getMessages('realestate', threadId);
     const logs = getWebhookLogs('realestate', 12);
@@ -836,9 +882,10 @@ export function createApp(options = {}) {
     const propertyCode = String(body.property_code || '').trim();
     const leadCode = `RE-${randomInt(510, 999)}`;
 
+    const wsId = currentWorkspaceId();
     db.prepare(
-      'INSERT INTO realestate_leads (lead_code, lead_name, phone, source, property_code, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
-    ).run(leadCode, leadName, phone, source, propertyCode, 'Qualifying', 'Qualifying', nowStamp());
+      'INSERT INTO realestate_leads (workspace_id, lead_code, lead_name, phone, source, property_code, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
+    ).run(wsId, leadCode, leadName, phone, source, propertyCode, 'Qualifying', 'Qualifying', nowStamp());
 
     logWebhook('realestate', 'realestate.portal_lead_received', 'inbound', {
       agency: mkt.re_agency_name,
@@ -892,7 +939,7 @@ export function createApp(options = {}) {
   app.post('/api/realestate/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
     if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
-    getDb().prepare('UPDATE realestate_leads SET bot_paused = 1 WHERE lead_code = ?').run(thread_id);
+    getDb().prepare('UPDATE realestate_leads SET bot_paused = 1 WHERE workspace_id = ? AND lead_code = ?').run(currentWorkspaceId(), thread_id);
     addMessage('realestate', thread_id, 'human', text.trim());
     logWebhook('realestate', 'realestate.agent_replied', 'outbound', { lead_code: thread_id, message: text.trim() });
     res.json({ ok: true });
@@ -900,17 +947,18 @@ export function createApp(options = {}) {
 
   app.post('/api/realestate/toggle-bot', (req, res) => {
     const { thread_id = '', paused = 0 } = req.body || {};
-    getDb().prepare('UPDATE realestate_leads SET bot_paused = ? WHERE lead_code = ?').run(paused ? 1 : 0, thread_id);
+    getDb().prepare('UPDATE realestate_leads SET bot_paused = ? WHERE workspace_id = ? AND lead_code = ?').run(paused ? 1 : 0, currentWorkspaceId(), thread_id);
     res.json({ ok: true });
   });
 
   // ==================== NICHE 5: RESTAURANT & CLOUD KITCHEN ====================
   app.get('/api/restaurant/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
     const menu = plainAll(db.prepare('SELECT * FROM restaurant_menu ORDER BY id ASC').all());
-    const orders = plainAll(db.prepare('SELECT * FROM restaurant_orders ORDER BY id DESC').all());
+    const orders = plainAll(db.prepare('SELECT * FROM restaurant_orders WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
     const threadId = String(req.query.thread_id || orders[0]?.order_code || 'KIT-202');
     const messages = getMessages('restaurant', threadId);
     const logs = getWebhookLogs('restaurant', 12);
@@ -959,9 +1007,10 @@ export function createApp(options = {}) {
     const price = item ? (mode === 'pk' ? item.price_pk : item.price_intl) : 0;
     const initialStatus = item ? 'Choosing Delivery' : 'Selecting Items';
 
+    const wsId = currentWorkspaceId();
     db.prepare(
-      'INSERT INTO restaurant_orders (order_code, customer_name, phone, order_type, items_summary, address, amount, currency, payment_method, prep_eta, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)'
-    ).run(orderCode, customerName, phone, 'Delivery', item?.name || '', address, price, mkt.currency, 'Cash on Delivery', mkt.rest_delivery_eta, initialStatus, nowStamp());
+      'INSERT INTO restaurant_orders (workspace_id, order_code, customer_name, phone, order_type, items_summary, address, amount, currency, payment_method, prep_eta, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)'
+    ).run(wsId, orderCode, customerName, phone, 'Delivery', item?.name || '', address, price, mkt.currency, 'Cash on Delivery', mkt.rest_delivery_eta, initialStatus, nowStamp());
 
     logWebhook('restaurant', 'restaurant.whatsapp_order_started', 'inbound', {
       kitchen: mkt.rest_name,
@@ -1002,12 +1051,13 @@ export function createApp(options = {}) {
 
   app.post('/api/restaurant/advance', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const { order_code = '' } = req.body || {};
-    const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(order_code));
+    const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE workspace_id = ? AND order_code = ?').get(wsId, order_code));
     if (!order) return res.status(404).json({ ok: false, error: 'Order not found' });
 
     const nextStatus = order.status === 'Preparing' ? 'Out for Delivery' : 'Delivered';
-    db.prepare('UPDATE restaurant_orders SET status = ? WHERE order_code = ?').run(nextStatus, order_code);
+    db.prepare('UPDATE restaurant_orders SET status = ? WHERE workspace_id = ? AND order_code = ?').run(nextStatus, wsId, order_code);
     addMessage(
       'restaurant',
       order_code,
@@ -1037,12 +1087,13 @@ export function createApp(options = {}) {
   // ==================== NICHE 6: SALON & SPA BOOKING ====================
   app.get('/api/salon/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
     const tomorrow = tomorrowDate();
     const services = plainAll(db.prepare('SELECT * FROM salon_services ORDER BY id ASC').all());
-    const bookings = plainAll(db.prepare('SELECT * FROM salon_bookings ORDER BY id DESC').all());
-    const threads = plainAll(db.prepare('SELECT * FROM salon_threads ORDER BY updated_at DESC').all());
+    const bookings = plainAll(db.prepare('SELECT * FROM salon_bookings WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
+    const threads = plainAll(db.prepare('SELECT * FROM salon_threads WHERE workspace_id = ? ORDER BY updated_at DESC').all(wsId));
     const threadId = String(req.query.thread_id || threads[0]?.thread_id || 'SALON-DEMO');
     const activeThread = threads.find((t) => t.thread_id === threadId) || null;
     const messages = getMessages('salon', threadId);
@@ -1091,7 +1142,9 @@ export function createApp(options = {}) {
     const inquiry = String(body.inquiry || 'Hi, how much is Keratin Gloss and do you have slots tomorrow?').trim();
     const threadId = `SL-${randomInt(200, 999)}`;
 
-    db.prepare('INSERT INTO salon_threads (thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    const wsId = currentWorkspaceId();
+    db.prepare('INSERT INTO salon_threads (workspace_id, thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      wsId,
       threadId,
       clientName,
       phone,
@@ -1107,10 +1160,11 @@ export function createApp(options = {}) {
 
   app.post('/api/salon/reminder', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const { booking_code = '', thread_id = 'SALON-DEMO' } = req.body || {};
-    const booking = plain(db.prepare('SELECT * FROM salon_bookings WHERE booking_code = ?').get(booking_code));
+    const booking = plain(db.prepare('SELECT * FROM salon_bookings WHERE workspace_id = ? AND booking_code = ?').get(wsId, booking_code));
     if (booking) {
-      db.prepare('UPDATE salon_bookings SET reminder_sent = 1 WHERE booking_code = ?').run(booking_code);
+      db.prepare('UPDATE salon_bookings SET reminder_sent = 1 WHERE workspace_id = ? AND booking_code = ?').run(wsId, booking_code);
       addMessage(
         'salon',
         thread_id,
@@ -1131,11 +1185,12 @@ export function createApp(options = {}) {
   // ==================== NICHE 7: SCHOOL ADMISSIONS INQUIRY ====================
   app.get('/api/school/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
     const tomorrow = tomorrowDate();
     const programs = plainAll(db.prepare('SELECT * FROM school_programs ORDER BY id ASC').all());
-    const inquiries = plainAll(db.prepare('SELECT * FROM school_inquiries ORDER BY id DESC').all());
+    const inquiries = plainAll(db.prepare('SELECT * FROM school_inquiries WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
     const threadId = String(req.query.thread_id || inquiries[0]?.inquiry_code || 'ADM-601');
     const messages = getMessages('school', threadId);
     const logs = getWebhookLogs('school', 12);
@@ -1183,9 +1238,10 @@ export function createApp(options = {}) {
     const campus = String(body.preferred_campus || mkt.school_campuses[0]).trim();
     const inquiryCode = `ADM-${randomInt(610, 999)}`;
 
+    const wsId = currentWorkspaceId();
     db.prepare(
-      'INSERT INTO school_inquiries (inquiry_code, parent_name, student_name, phone, source, preferred_campus, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
-    ).run(inquiryCode, parentName, studentName, phone, source, campus, 'Qualifying', 'Qualifying', nowStamp());
+      'INSERT INTO school_inquiries (workspace_id, inquiry_code, parent_name, student_name, phone, source, preferred_campus, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
+    ).run(wsId, inquiryCode, parentName, studentName, phone, source, campus, 'Qualifying', 'Qualifying', nowStamp());
 
     logWebhook('school', 'school.admission_lead_received', 'inbound', {
       school: mkt.school_name,
@@ -1216,10 +1272,11 @@ export function createApp(options = {}) {
   // ==================== KNOWLEDGE BASE (BM25) ====================
   app.get('/api/kb/docs', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const niche = String(req.query.niche || '').trim();
     const docs = niche
-      ? plainAll(db.prepare('SELECT * FROM knowledge_docs WHERE niche = ? ORDER BY id DESC').all(niche))
-      : plainAll(db.prepare('SELECT * FROM knowledge_docs ORDER BY id DESC').all());
+      ? plainAll(db.prepare('SELECT * FROM knowledge_docs WHERE workspace_id = ? AND niche = ? ORDER BY id DESC').all(wsId, niche))
+      : plainAll(db.prepare('SELECT * FROM knowledge_docs WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
     res.json({
       ok: true,
       docs: docs.map((d) => ({ ...d, chunk_count: chunkKnowledgeText(d.content).length })),
@@ -1241,9 +1298,10 @@ export function createApp(options = {}) {
     }
     const docCode = `KB-${randomInt(110, 999)}`;
     const chunks = chunkKnowledgeText(String(content));
+    const wsId = currentWorkspaceId();
     const result = db
-      .prepare('INSERT INTO knowledge_docs (doc_code, niche, title, content, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(docCode, String(niche).trim(), String(title).trim(), String(content).trim(), nowStamp());
+      .prepare('INSERT INTO knowledge_docs (workspace_id, doc_code, niche, title, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(wsId, docCode, String(niche).trim(), String(title).trim(), String(content).trim(), nowStamp());
     logWebhook('growth', 'kb.document_uploaded', 'inbound', {
       doc_code: docCode,
       niche,
@@ -1254,7 +1312,7 @@ export function createApp(options = {}) {
   });
 
   app.delete('/api/kb/docs/:id', (req, res) => {
-    getDb().prepare('DELETE FROM knowledge_docs WHERE id = ?').run(Number(req.params.id));
+    getDb().prepare('DELETE FROM knowledge_docs WHERE workspace_id = ? AND id = ?').run(currentWorkspaceId(), Number(req.params.id));
     res.json({ ok: true });
   });
 
@@ -1268,7 +1326,8 @@ export function createApp(options = {}) {
   // ==================== FOLLOW-UP SEQUENCES (+1H / +24H / +3D) ====================
   app.get('/api/followups/state', (req, res) => {
     const db = getDb();
-    const rows = plainAll(db.prepare('SELECT * FROM followup_sequences ORDER BY id DESC').all()).map((r) => {
+    const wsId = currentWorkspaceId();
+    const rows = plainAll(db.prepare('SELECT * FROM followup_sequences WHERE workspace_id = ? ORDER BY id DESC').all(wsId)).map((r) => {
       let history = [];
       try {
         history = JSON.parse(r.history_json || '[]');
@@ -1279,11 +1338,11 @@ export function createApp(options = {}) {
     });
 
     const enrollable = [
-      ...plainAll(db.prepare("SELECT 'cod' AS niche, order_code AS thread_id, customer_name AS name, phone, status FROM cod_orders ORDER BY id DESC LIMIT 4").all()),
-      ...plainAll(db.prepare("SELECT 'clinic' AS niche, thread_id, patient_name AS name, phone, state AS status FROM clinic_threads ORDER BY updated_at DESC LIMIT 3").all()),
-      ...plainAll(db.prepare("SELECT 'realestate' AS niche, lead_code AS thread_id, lead_name AS name, phone, status FROM realestate_leads ORDER BY id DESC LIMIT 3").all()),
-      ...plainAll(db.prepare("SELECT 'salon' AS niche, thread_id, client_name AS name, phone, state AS status FROM salon_threads ORDER BY updated_at DESC LIMIT 3").all()),
-      ...plainAll(db.prepare("SELECT 'school' AS niche, inquiry_code AS thread_id, parent_name AS name, phone, status FROM school_inquiries ORDER BY id DESC LIMIT 3").all()),
+      ...plainAll(db.prepare("SELECT 'cod' AS niche, order_code AS thread_id, customer_name AS name, phone, status FROM cod_orders WHERE workspace_id = ? ORDER BY id DESC LIMIT 4").all(wsId)),
+      ...plainAll(db.prepare("SELECT 'clinic' AS niche, thread_id, patient_name AS name, phone, state AS status FROM clinic_threads WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 3").all(wsId)),
+      ...plainAll(db.prepare("SELECT 'realestate' AS niche, lead_code AS thread_id, lead_name AS name, phone, status FROM realestate_leads WHERE workspace_id = ? ORDER BY id DESC LIMIT 3").all(wsId)),
+      ...plainAll(db.prepare("SELECT 'salon' AS niche, thread_id, client_name AS name, phone, state AS status FROM salon_threads WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 3").all(wsId)),
+      ...plainAll(db.prepare("SELECT 'school' AS niche, inquiry_code AS thread_id, parent_name AS name, phone, status FROM school_inquiries WHERE workspace_id = ? ORDER BY id DESC LIMIT 3").all(wsId)),
     ];
 
     res.json({
@@ -1302,9 +1361,10 @@ export function createApp(options = {}) {
     }
     const seqCode = `SEQ-${randomInt(110, 999)}`;
     const stamp = nowStamp();
+    const wsId = currentWorkspaceId();
     db.prepare(
-      'INSERT INTO followup_sequences (seq_code, niche, thread_id, recipient_name, phone, current_step, status, history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
-    ).run(seqCode, String(niche), String(thread_id), String(recipient_name), String(phone), 'Active', '[]', stamp, stamp);
+      'INSERT INTO followup_sequences (workspace_id, seq_code, niche, thread_id, recipient_name, phone, current_step, status, history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
+    ).run(wsId, seqCode, String(niche), String(thread_id), String(recipient_name), String(phone), 'Active', '[]', stamp, stamp);
     logWebhook('growth', 'followup.sequence_enrolled', 'inbound', { seq_code: seqCode, niche, thread_id, recipient_name });
     const jobCode = enqueueScheduledJob({
       job_type: 'followup_nudge',
@@ -1326,8 +1386,9 @@ export function createApp(options = {}) {
 
   app.post('/api/followups/simulate-reply', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const { seq_code = '', text = 'Yes, I am interested — please call me.' } = req.body || {};
-    const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE seq_code = ?').get(seq_code));
+    const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE workspace_id = ? AND seq_code = ?').get(wsId, seq_code));
     if (!seq) return res.status(404).json({ ok: false, error: 'Sequence not found' });
     addMessage(seq.niche, seq.thread_id, 'customer', String(text));
     res.json({ ok: true });
@@ -1335,14 +1396,15 @@ export function createApp(options = {}) {
 
   // ==================== BROADCAST CAMPAIGNS ====================
   function computeBroadcastSegments(db, mkt) {
+    const wsId = currentWorkspaceId();
     const isPk = mkt.mode === 'pk';
-    const codAbandoned = db.prepare("SELECT COUNT(*) AS c FROM cod_orders WHERE status IN ('Abandoned Cart', 'Pending Confirmation')").get().c;
-    const codAll = db.prepare('SELECT COUNT(*) AS c FROM cod_orders').get().c;
-    const clinicUnbooked = db.prepare("SELECT COUNT(*) AS c FROM clinic_appointments WHERE status = 'Inquiry Only'").get().c + db.prepare('SELECT COUNT(*) AS c FROM clinic_threads').get().c;
-    const reWarm = db.prepare("SELECT COUNT(*) AS c FROM realestate_leads WHERE tier IN ('Hot', 'Warm')").get().c;
-    const restDiners = db.prepare('SELECT COUNT(*) AS c FROM restaurant_orders').get().c;
-    const salonClients = db.prepare('SELECT COUNT(*) AS c FROM salon_bookings').get().c + db.prepare('SELECT COUNT(*) AS c FROM salon_threads').get().c;
-    const schoolParents = db.prepare('SELECT COUNT(*) AS c FROM school_inquiries').get().c;
+    const codAbandoned = db.prepare("SELECT COUNT(*) AS c FROM cod_orders WHERE workspace_id = ? AND status IN ('Abandoned Cart', 'Pending Confirmation')").get(wsId).c;
+    const codAll = db.prepare('SELECT COUNT(*) AS c FROM cod_orders WHERE workspace_id = ?').get(wsId).c;
+    const clinicUnbooked = db.prepare("SELECT COUNT(*) AS c FROM clinic_appointments WHERE workspace_id = ? AND status = 'Inquiry Only'").get(wsId).c + db.prepare('SELECT COUNT(*) AS c FROM clinic_threads WHERE workspace_id = ?').get(wsId).c;
+    const reWarm = db.prepare("SELECT COUNT(*) AS c FROM realestate_leads WHERE workspace_id = ? AND tier IN ('Hot', 'Warm')").get(wsId).c;
+    const restDiners = db.prepare('SELECT COUNT(*) AS c FROM restaurant_orders WHERE workspace_id = ?').get(wsId).c;
+    const salonClients = db.prepare('SELECT COUNT(*) AS c FROM salon_bookings WHERE workspace_id = ?').get(wsId).c + db.prepare('SELECT COUNT(*) AS c FROM salon_threads WHERE workspace_id = ?').get(wsId).c;
+    const schoolParents = db.prepare('SELECT COUNT(*) AS c FROM school_inquiries WHERE workspace_id = ?').get(wsId).c;
 
     return [
       { id: 'COD Abandoned Carts', niche: 'cod', live_matches: codAbandoned, sim_audience: 185, avg_order: isPk ? 3400 : 48 },
@@ -1357,8 +1419,9 @@ export function createApp(options = {}) {
 
   app.get('/api/broadcasts/state', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
-    const campaigns = plainAll(db.prepare('SELECT * FROM broadcast_campaigns ORDER BY id DESC').all());
+    const campaigns = plainAll(db.prepare('SELECT * FROM broadcast_campaigns WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
     res.json({
       ok: true,
       market: mkt,
@@ -1400,21 +1463,13 @@ export function createApp(options = {}) {
     const status = sendNow ? 'Sent' : 'Draft';
     const campaignCode = `CMP-${randomInt(310, 999)}`;
 
+    const wsId = currentWorkspaceId();
     db.prepare(
-      'INSERT INTO broadcast_campaigns (campaign_code, title, segment, niche, template_body, target_count, sent_count, delivered_count, read_count, replied_count, converted_count, est_revenue, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(campaignCode, title, segInfo.id, segInfo.niche, templateBody, targetCount, sent, delivered, read, replied, converted, estRev, mkt.currency, status, nowStamp());
+      'INSERT INTO broadcast_campaigns (workspace_id, campaign_code, title, segment, niche, template_body, target_count, sent_count, delivered_count, read_count, replied_count, converted_count, est_revenue, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(wsId, campaignCode, title, segInfo.id, segInfo.niche, templateBody, targetCount, sent, delivered, read, replied, converted, estRev, mkt.currency, status, nowStamp());
 
     if (sendNow) {
-      // Deliver a live sample broadcast message into the most recent thread for that niche
-      const sampleThreadMap = {
-        cod: 'ORD-1044',
-        clinic: 'CLINIC-DEMO',
-        realestate: 'RE-502',
-        restaurant: 'KIT-202',
-        salon: 'SALON-DEMO',
-        school: 'ADM-603',
-      };
-      const targetThread = sampleThreadMap[segInfo.niche] || 'ORD-1044';
+      const targetThread = resolveDefaultThreadForNiche(segInfo.niche);
       addMessage(segInfo.niche, targetThread, 'bot', templateBody, [{ id: 'broadcast_reply', label: 'Claim Offer' }], {
         card: { type: 'broadcast', campaign_code: campaignCode, title, segment: segInfo.id },
       });
@@ -1435,9 +1490,10 @@ export function createApp(options = {}) {
 
   app.post('/api/broadcasts/advance', (req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
     const { campaign_code = '' } = req.body || {};
-    const cmp = plain(db.prepare('SELECT * FROM broadcast_campaigns WHERE campaign_code = ?').get(campaign_code));
+    const cmp = plain(db.prepare('SELECT * FROM broadcast_campaigns WHERE workspace_id = ? AND campaign_code = ?').get(wsId, campaign_code));
     if (!cmp) return res.status(404).json({ ok: false, error: 'Campaign not found' });
 
     const segments = computeBroadcastSegments(db, mkt);
@@ -1450,8 +1506,8 @@ export function createApp(options = {}) {
     const nextRev = nextConv * segInfo.avg_order;
 
     db.prepare(
-      "UPDATE broadcast_campaigns SET sent_count = ?, delivered_count = ?, read_count = ?, replied_count = ?, converted_count = ?, est_revenue = ?, status = 'Completed' WHERE campaign_code = ?"
-    ).run(nextSent, nextDeliv, nextRead, nextReplied, nextConv, nextRev, campaign_code);
+      "UPDATE broadcast_campaigns SET sent_count = ?, delivered_count = ?, read_count = ?, replied_count = ?, converted_count = ?, est_revenue = ?, status = 'Completed' WHERE workspace_id = ? AND campaign_code = ?"
+    ).run(nextSent, nextDeliv, nextRead, nextReplied, nextConv, nextRev, wsId, campaign_code);
 
     logWebhook('growth', 'broadcast.funnel_updated', 'inbound', {
       campaign_code,
@@ -1466,16 +1522,17 @@ export function createApp(options = {}) {
   // ==================== PHASE 2: REAL-WORLD CONNECTORS ====================
   async function ingestEcommerceCodOrder({ source, rawOrderCode, customerName, phone, city, address, productName, qty, total, currency }) {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const isUr = getSetting('lang_mode', 'en') === 'ur';
     const mkt = effectiveMarketConfig();
     const cleanCode = String(rawOrderCode || `${source === 'shopify' ? 'SHP' : 'WOO'}-${randomInt(2100, 9999)}`).replace(/[^A-Za-z0-9-_]/g, '');
-    const orderCode = db.prepare('SELECT 1 FROM cod_orders WHERE order_code = ?').get(cleanCode)
+    const orderCode = db.prepare('SELECT 1 FROM cod_orders WHERE workspace_id = ? AND order_code = ?').get(wsId, cleanCode)
       ? `${cleanCode}-${randomInt(10, 99)}`
       : cleanCode;
 
     db.prepare(
-      'INSERT INTO cod_orders (order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, bot_paused, rto_saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
-    ).run(orderCode, customerName, phone, city, address, productName, qty, total, currency, mkt.cod_courier, 'PENDING', 'Pending Confirmation', nowStamp());
+      'INSERT INTO cod_orders (workspace_id, order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, bot_paused, rto_saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
+    ).run(wsId, orderCode, customerName, phone, city, address, productName, qty, total, currency, mkt.cod_courier, 'PENDING', 'Pending Confirmation', nowStamp());
 
     const promptText = isUr
       ? `Assalam-o-Alaikum ${customerName}! ${mkt.cod_store_name} par **${qty}x ${productName}** (${formatMoney(total, currency)}) ka naya COD order **#${orderCode}** receive hua hai.\n\nDispatch confirm karne ke liye **YES** ya neeche button press karein:`
@@ -1513,16 +1570,17 @@ export function createApp(options = {}) {
   function resolveDefaultThreadForNiche(niche, explicitThreadId = '') {
     if (explicitThreadId) return explicitThreadId;
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const queries = {
-      cod: 'SELECT order_code AS tid FROM cod_orders ORDER BY id DESC LIMIT 1',
-      clinic: 'SELECT thread_id AS tid FROM clinic_threads ORDER BY id DESC LIMIT 1',
-      agency: 'SELECT lead_code AS tid FROM agency_leads ORDER BY id DESC LIMIT 1',
-      realestate: 'SELECT lead_code AS tid FROM realestate_leads ORDER BY id DESC LIMIT 1',
-      restaurant: 'SELECT order_code AS tid FROM restaurant_orders ORDER BY id DESC LIMIT 1',
-      salon: 'SELECT thread_id AS tid FROM salon_threads ORDER BY id DESC LIMIT 1',
-      school: 'SELECT inquiry_code AS tid FROM school_inquiries ORDER BY id DESC LIMIT 1',
+      cod: 'SELECT order_code AS tid FROM cod_orders WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
+      clinic: 'SELECT thread_id AS tid FROM clinic_threads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
+      agency: 'SELECT lead_code AS tid FROM agency_leads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
+      realestate: 'SELECT lead_code AS tid FROM realestate_leads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
+      restaurant: 'SELECT order_code AS tid FROM restaurant_orders WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
+      salon: 'SELECT thread_id AS tid FROM salon_threads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
+      school: 'SELECT inquiry_code AS tid FROM school_inquiries WHERE workspace_id = ? ORDER BY id DESC LIMIT 1',
     };
-    const row = queries[niche] ? plain(db.prepare(queries[niche]).get()) : null;
+    const row = queries[niche] ? plain(db.prepare(queries[niche]).get(wsId)) : null;
     const fallbacks = {
       cod: 'ORD-1042',
       clinic: 'CLINIC-DEMO',
@@ -1670,7 +1728,7 @@ export function createApp(options = {}) {
     let orderContext = {};
 
     if (body.order_code) {
-      const ord = plain(db.prepare('SELECT * FROM cod_orders WHERE order_code = ?').get(String(body.order_code)));
+      const ord = plain(db.prepare('SELECT * FROM cod_orders WHERE workspace_id = ? AND order_code = ?').get(currentWorkspaceId(), String(body.order_code)));
       if (!ord) return res.status(404).json({ ok: false, error: 'Order not found' });
       courierName = courierName || ord.courier;
       trackingCode = trackingCode || ord.tracking_code;
@@ -1880,13 +1938,14 @@ export function createApp(options = {}) {
     const targetNiche = body.target_niche === 'realestate' ? 'realestate' : 'agency';
     const note = String(body.inquiry_note || fieldMap.get('city') || 'Instant Lead Form Submission').trim();
 
+    const wsId = currentWorkspaceId();
     if (targetNiche === 'realestate') {
       const leadCode = `RE-${randomInt(550, 999)}`;
       const firstProp = plain(db.prepare('SELECT prop_code, title FROM realestate_properties ORDER BY id ASC LIMIT 1').get());
       const propCode = String(body.property_code || firstProp?.prop_code || '').trim();
       db.prepare(
-        'INSERT INTO realestate_leads (lead_code, lead_name, phone, source, property_code, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
-      ).run(leadCode, leadName, phone, source, propCode, 'Qualifying', 'Qualifying', nowStamp());
+        'INSERT INTO realestate_leads (workspace_id, lead_code, lead_name, phone, source, property_code, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
+      ).run(wsId, leadCode, leadName, phone, source, propCode, 'Qualifying', 'Qualifying', nowStamp());
 
       const greeting = isUr
         ? `Assalam-o-Alaikum ${leadName}! **${mkt.re_agency_name}** par Meta Lead Ad form fill karne ka shukriya. Aap ka budget aur preferred area bata dein taake main verified options aur viewing slot bhej sakun.`
@@ -1898,16 +1957,16 @@ export function createApp(options = {}) {
       return res.json({ ok: true, target_niche: 'realestate', lead_code: leadCode, outbound });
     }
 
-    const firstClient = plain(db.prepare('SELECT id, name FROM agency_clients ORDER BY id ASC LIMIT 1').get());
-    const clientId = Number(body.client_id || firstClient?.id || 1);
-    const client = plain(db.prepare('SELECT * FROM agency_clients WHERE id = ?').get(clientId));
+    const firstClient = plain(db.prepare('SELECT id, name FROM agency_clients WHERE workspace_id = ? ORDER BY id ASC LIMIT 1').get(wsId));
+    const clientId = Number(body.client_id || firstClient?.id || 0);
+    const client = plain(db.prepare('SELECT * FROM agency_clients WHERE id = ? AND workspace_id = ?').get(clientId, wsId));
     if (!client) return res.status(404).json({ ok: false, error: 'Agency client not found' });
 
     const leadCode = `LD-${randomInt(850, 999)}`;
     const speed = randomInt(3, 6);
     db.prepare(
-      'INSERT INTO agency_leads (lead_code, client_id, lead_name, phone, source, inquiry_note, score, tier, status, response_seconds, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)'
-    ).run(leadCode, client.id, leadName, phone, source, note, 'Qualifying', 'Qualifying', speed, nowStamp());
+      'INSERT INTO agency_leads (workspace_id, lead_code, client_id, lead_name, phone, source, inquiry_note, score, tier, status, response_seconds, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)'
+    ).run(wsId, leadCode, client.id, leadName, phone, source, note, 'Qualifying', 'Qualifying', speed, nowStamp());
 
     const greeting = isUr
       ? `Assalam-o-Alaikum ${leadName}! **${client.name}** se ${source} par rabta karne ka shukriya *(${speed}s mein reply)*. Aap kis service aur budget mein interested hain?`
@@ -1961,8 +2020,13 @@ export function createApp(options = {}) {
       )
       .run(wsCode, wsName, slug, userId, marketMode, langMode, wsName, '{}', shareToken, stamp);
 
+    const newWsId = Number(wsRes.lastInsertRowid);
+    if (body.starter_seed === true) {
+      runWithWorkspace(newWsId, () => seedWorkspaceOperationalData(db, newWsId, marketConfig(marketMode), langMode !== 'en'));
+    }
+
     const user = plain(db.prepare('SELECT id, email, name, role, created_at FROM users WHERE id = ?').get(userId));
-    const workspace = sanitizeWorkspace(plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(Number(wsRes.lastInsertRowid))));
+    const workspace = sanitizeWorkspace(plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(newWsId)));
     const token = signJwt({ sub: user.id, email: user.email, role: user.role });
     res.json({ ok: true, token, user, workspace });
   });
@@ -2042,7 +2106,11 @@ export function createApp(options = {}) {
       )
       .run(wsCode, name, slug, ownerId, isPrivate ? 1 : 0, marketMode, langMode, agencyName, JSON.stringify(overrides), shareToken, nowStamp());
 
-    const created = sanitizeWorkspace(plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(Number(result.lastInsertRowid))));
+    const newWsId = Number(result.lastInsertRowid);
+    if (body.starter_seed === true) {
+      runWithWorkspace(newWsId, () => seedWorkspaceOperationalData(db, newWsId, marketConfig(marketMode), langMode !== 'en'));
+    }
+    const created = sanitizeWorkspace(plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(newWsId)));
     res.json({ ok: true, workspace: created });
   });
 
@@ -2074,9 +2142,6 @@ export function createApp(options = {}) {
     }
 
     applyWorkspaceSettings(ws);
-    if (oldMarket !== ws.market_mode) {
-      seedDemoData(db, false, false, false);
-    }
     logConnectorEvent('workspace', 'workspace.switched', ws.workspace_code, 'local', 'Active', {
       workspace_code: ws.workspace_code,
       name: ws.name,
@@ -2113,12 +2178,19 @@ export function createApp(options = {}) {
       overrides = {};
     }
 
-    const overview = computeAnalyticsOverview();
-    const sampleChats = [
-      { niche: 'cod', title: 'COD Recovery & Dispatch', messages: getMessages('cod', 'ORD-1042').slice(-3) },
-      { niche: 'clinic', title: 'Clinic Guardrail & Booking', messages: getMessages('clinic', 'CLINIC-DEMO').slice(-3) },
-      { niche: 'realestate', title: 'Real Estate Property Match', messages: getMessages('realestate', 'RE-501').slice(-3) },
-    ];
+    const { overview, sampleChats } = runWithWorkspace(ws.id, () => {
+      const codTid = db.prepare('SELECT order_code FROM cod_orders WHERE workspace_id = ? ORDER BY id DESC LIMIT 1').get(ws.id)?.order_code || 'ORD-1042';
+      const clinicTid = db.prepare('SELECT thread_id FROM clinic_threads WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 1').get(ws.id)?.thread_id || 'CLINIC-DEMO';
+      const reTid = db.prepare('SELECT lead_code FROM realestate_leads WHERE workspace_id = ? ORDER BY id DESC LIMIT 1').get(ws.id)?.lead_code || 'RE-501';
+      return {
+        overview: computeAnalyticsOverview(),
+        sampleChats: [
+          { niche: 'cod', title: 'COD Recovery & Dispatch', messages: getMessages('cod', codTid).slice(-3) },
+          { niche: 'clinic', title: 'Clinic Guardrail & Booking', messages: getMessages('clinic', clinicTid).slice(-3) },
+          { niche: 'realestate', title: 'Real Estate Property Match', messages: getMessages('realestate', reTid).slice(-3) },
+        ],
+      };
+    });
 
     res.json({
       ok: true,
@@ -2290,9 +2362,10 @@ export function createApp(options = {}) {
   // ==================== PHASE 5B: PAYMENT LINKS & ANTI-RTO RISK SHIELD ====================
   app.get('/api/payments/state', (_req, res) => {
     const db = getDb();
+    const wsId = currentWorkspaceId();
     const mkt = effectiveMarketConfig();
-    const links = plainAll(db.prepare('SELECT * FROM payment_links ORDER BY id DESC').all());
-    const riskProfiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles ORDER BY risk_score DESC, id DESC').all());
+    const links = plainAll(db.prepare('SELECT * FROM payment_links WHERE workspace_id = ? ORDER BY id DESC').all(wsId));
+    const riskProfiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles WHERE workspace_id = ? ORDER BY risk_score DESC, id DESC').all(wsId));
     const collectedAmount = links.filter((l) => l.status === 'Paid').reduce((s, l) => s + Number(l.deposit_amount || 0), 0);
     const pendingAmount = links.filter((l) => l.status === 'Pending').reduce((s, l) => s + Number(l.deposit_amount || 0), 0);
 
@@ -2384,6 +2457,67 @@ export function createApp(options = {}) {
       res.json({ ok: true, risk: updated });
     }
   );
+
+  // ==================== PHASE 5C: LIVE GOOGLE SHEETS & CALENDAR SYNC ====================
+  app.get('/api/integrations/google/state', (_req, res) => {
+    const settings = getAllSettings();
+    res.json({
+      ok: true,
+      mode: settings.google_sync_mode || 'mock',
+      sheets_webhook_url: settings.google_sheets_webhook_url || '',
+      calendar_id: settings.google_calendar_id || 'primary',
+      oauth_token_set: hasSecretSetting('google_oauth_token') || Boolean(process.env.GOOGLE_OAUTH_TOKEN),
+      events: listGoogleSyncEvents(25),
+    });
+  });
+
+  app.post(
+    '/api/integrations/google/settings',
+    validateMiddleware({
+      mode: { type: 'string', enum: ['mock', 'live'] },
+      sheets_webhook_url: { type: 'string', maxLen: 500 },
+      calendar_id: { type: 'string', maxLen: 160 },
+      oauth_token: { type: 'string', maxLen: 500 },
+    }),
+    (req, res) => {
+      const body = req.body || {};
+      if (['mock', 'webhook', 'oauth'].includes(body.mode)) setSetting('google_sync_mode', body.mode);
+      if (typeof body.sheets_webhook_url === 'string') setSetting('google_sheets_webhook_url', body.sheets_webhook_url.trim());
+      if (typeof body.calendar_id === 'string' && body.calendar_id.trim()) setSetting('google_calendar_id', body.calendar_id.trim());
+      if (typeof body.oauth_token === 'string' && body.oauth_token.trim() !== '__KEEP__') {
+        setSetting('google_oauth_token', body.oauth_token.trim());
+      }
+      logConnectorEvent('google_sync', 'google.config_updated', getSetting('google_sync_mode', 'mock'), 'config', 'Saved', {
+        calendar_id: getSetting('google_calendar_id', 'primary'),
+      });
+      res.json({ ok: true });
+    }
+  );
+
+  app.post('/api/integrations/google/test-sync', async (_req, res) => {
+    const mkt = effectiveMarketConfig();
+    const sheetResult = await syncRowToGoogleSheet({
+      niche: 'cod',
+      record_type: 'order',
+      row: {
+        order_code: `ORD-TEST-${randomInt(100, 999)}`,
+        customer_name: mkt.mode === 'pk' ? 'Salman Tariq' : 'Oliver Grant',
+        city: mkt.cod_cities[0],
+        amount: mkt.mode === 'pk' ? 3850 : 64,
+        currency: mkt.currency,
+        status: 'COD-Confirmed',
+      },
+    });
+    const calendarResult = await createGoogleCalendarEvent({
+      niche: 'clinic',
+      title: `Demo Sync Appointment — ${mkt.clinic_name}`,
+      date: tomorrowDate(),
+      time: '03:00 PM',
+      customer_name: mkt.mode === 'pk' ? 'Sana Mir' : 'Emma Wilson',
+      duration_mins: 30,
+    });
+    res.json({ ok: true, sheet: sheetResult, calendar: calendarResult });
+  });
 
   // Consistent 404 & Error Handling on /api/*
   app.use('/api', (_req, res) => {

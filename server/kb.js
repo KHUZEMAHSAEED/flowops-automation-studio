@@ -1,4 +1,4 @@
-import { getDb, plainAll } from './db.js';
+import { currentWorkspaceId, getDb, plainAll } from './db.js';
 
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'is', 'are', 'was', 'were', 'am', 'be', 'to', 'of', 'in', 'on', 'at', 'for',
@@ -51,8 +51,8 @@ export function searchKnowledgeBase(niche, query, topK = 3) {
 
   const docs = plainAll(
     getDb()
-      .prepare("SELECT * FROM knowledge_docs WHERE niche IN (?, 'all') ORDER BY id DESC")
-      .all(niche)
+      .prepare("SELECT * FROM knowledge_docs WHERE workspace_id = ? AND niche IN (?, 'all') ORDER BY id DESC")
+      .all(currentWorkspaceId(), niche)
   );
   if (docs.length === 0) return [];
 

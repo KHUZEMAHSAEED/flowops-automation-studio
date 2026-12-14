@@ -9,10 +9,10 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const { port } = server.address();
 const base = `http://127.0.0.1:${port}`;
 
-async function req(method, path, body = null) {
+async function req(method, path, body = null, extraHeaders = {}) {
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json();
@@ -22,10 +22,10 @@ async function req(method, path, body = null) {
 }
 
 try {
-  // 0. Ensure clean PK seed
+  // 0. Ensure clean PK seed across all default workspaces
   setSetting('market_mode', 'pk');
   setSetting('lang_mode', 'en');
-  seedDemoData(getDb(), false, true);
+  seedDemoData(getDb(), false, true, true);
 
   const hub = await req('GET', '/api/hub');
   assert.equal(hub.market.mode, 'pk');
@@ -683,6 +683,67 @@ try {
   await req('POST', '/api/payments/risk-flag', { phone: '+92 399 1110002', customer_name: 'Test Buyer', outcome: 'rto' });
   await req('POST', '/api/payments/webhook', { link_code: salonLink.link.link_code });
 
+  // 3n. Phase 5C: Row-Level Tenant Isolation & Live Google Sheets/Calendar Sync
+  const regTenantB = await req('POST', '/api/auth/register', {
+    email: `tenantb-${Date.now()}@example.com`,
+    password: 'password123',
+    name: 'Tenant B Owner',
+    workspace_name: 'Tenant B Blank Clinic',
+    market_mode: 'intl',
+    starter_seed: false,
+  });
+  const tenantBToken = regTenantB.token;
+  const tenantBWsId = regTenantB.workspace.id;
+
+  // Tenant B starts blank (0 COD orders) and does NOT see Tenant A orders via X-Workspace-Id
+  const codTenantBInit = await req('GET', '/api/cod/state', null, {
+    Authorization: `Bearer ${tenantBToken}`,
+    'X-Workspace-Id': String(tenantBWsId),
+  });
+  assert.equal(codTenantBInit.orders.length, 0, 'Private blank Tenant B must have zero Tenant A COD orders');
+
+  // Unauthorized access to Private Tenant B without token returns 403
+  const forbiddenWsRes = await fetch(`${base}/api/cod/state`, { headers: { 'X-Workspace-Id': String(tenantBWsId) } });
+  assert.equal(forbiddenWsRes.status, 403);
+
+  // Create order inside Tenant B; verify visible in Tenant B and completely invisible in Workspace 1
+  const tenantBOrder = await req(
+    'POST',
+    '/api/cod/orders',
+    { product_id: 1, customer_name: 'Isolated Buyer B', phone: '+1 555 0100', city: 'Austin' },
+    { Authorization: `Bearer ${tenantBToken}`, 'X-Workspace-Id': String(tenantBWsId) }
+  );
+  const codTenantBAfter = await req('GET', '/api/cod/state', null, {
+    Authorization: `Bearer ${tenantBToken}`,
+    'X-Workspace-Id': String(tenantBWsId),
+  });
+  assert.equal(codTenantBAfter.orders.length, 1);
+  assert.equal(codTenantBAfter.orders[0].order_code, tenantBOrder.order_code);
+
+  const codTenantAAfter = await req('GET', '/api/cod/state', null, { 'X-Workspace-Id': '1' });
+  assert.ok(!codTenantAAfter.orders.some((o) => o.order_code === tenantBOrder.order_code), 'Tenant B row leaked into Tenant A');
+
+  // Share snapshot dynamically renders Tenant B's own isolated analytics
+  const shareTenantB = await req('GET', `/api/share/${regTenantB.workspace.share_token}`);
+  assert.equal(shareTenantB.workspace.workspace_code, regTenantB.workspace.workspace_code);
+
+  // Google Sheets & Calendar sync settings (encrypted token never exposed) + test sync
+  await req('POST', '/api/integrations/google/settings', {
+    mode: 'mock',
+    calendar_id: 'clinic-cal@group.calendar.google.com',
+    oauth_token: 'ya29.SecretGoogleOAuthCheck',
+  });
+  const gStateRes = await fetch(`${base}/api/integrations/google/state`);
+  const gStateText = await gStateRes.text();
+  assert.ok(!gStateText.includes('ya29.SecretGoogleOAuthCheck') && !gStateText.includes('enc:v1:'));
+  const gState = JSON.parse(gStateText);
+  assert.equal(gState.oauth_token_set, true);
+
+  const gTestSync = await req('POST', '/api/integrations/google/test-sync', {});
+  assert.equal(gTestSync.sheet.payload.service, 'google_sheets');
+  assert.ok(String(gTestSync.calendar.status).includes('Calendar Event'));
+  await req('POST', '/api/integrations/google/settings', { oauth_token: '' });
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');
@@ -736,6 +797,8 @@ try {
   assert.equal(schedReset.jobs.length, 3);
   const payReset = await req('GET', '/api/payments/state');
   assert.equal(payReset.links.length, 2);
+  const gReset = await req('GET', '/api/integrations/google/state');
+  assert.equal(gReset.events.length, 1);
 
   console.log('ALL_NODE_EXPRESS_API_TESTS_PASSED');
 } finally {

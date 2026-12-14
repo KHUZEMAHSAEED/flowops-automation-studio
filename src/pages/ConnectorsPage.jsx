@@ -66,9 +66,20 @@ export default function ConnectorsPage({ refreshKey, onNavigate, onToast }) {
 
   const [csvPreview, setCsvPreview] = useState({ dataset: '', rows: '' });
 
+  // Google Sheets & Calendar Sync state
+  const [googleState, setGoogleState] = useState(null);
+  const [googleMode, setGoogleMode] = useState('mock');
+  const [googleWebhookUrl, setGoogleWebhookUrl] = useState('');
+  const [googleCalendarId, setGoogleCalendarId] = useState('primary');
+  const [googleOauthToken, setGoogleOauthToken] = useState('');
+
   async function loadState() {
-    const res = await apiGet('/api/connectors/state');
+    const [res, gRes] = await Promise.all([apiGet('/api/connectors/state'), apiGet('/api/integrations/google/state')]);
     setState(res);
+    setGoogleState(gRes);
+    setGoogleMode(gRes.mode || 'mock');
+    setGoogleWebhookUrl(gRes.sheets_webhook_url || '');
+    setGoogleCalendarId(gRes.calendar_id || 'primary');
     const s = res.settings;
     setWaMode(s.wa_mode);
     setWaVerifyToken(s.wa_verify_token);
@@ -231,6 +242,26 @@ export default function ConnectorsPage({ refreshKey, onNavigate, onToast }) {
     await loadState();
   }
 
+  async function saveGoogleSyncConfig(e) {
+    e.preventDefault();
+    const payload = {
+      mode: googleMode,
+      sheets_webhook_url: googleWebhookUrl,
+      calendar_id: googleCalendarId || 'primary',
+    };
+    if (googleOauthToken.trim()) payload.oauth_token = googleOauthToken.trim();
+    await apiPost('/api/integrations/google/settings', payload);
+    setGoogleOauthToken('');
+    onToast('Google Sheets & Calendar sync config saved');
+    await loadState();
+  }
+
+  async function runGoogleTestSync() {
+    const res = await apiPost('/api/integrations/google/test-sync', {});
+    onToast(`Google Sync OK: ${res.sheet?.status || 'Sheet synced'} & ${res.calendar?.status || 'Calendar synced'}`);
+    await loadState();
+  }
+
   if (!state) {
     return <div className="card">Loading Phase 2 Real-World Connectors...</div>;
   }
@@ -256,6 +287,9 @@ export default function ConnectorsPage({ refreshKey, onNavigate, onToast }) {
             </button>
             <button type="button" className={`btn btn-sm ${tab === 'couriers' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setTab('couriers')}>
               Couriers &amp; Alerts
+            </button>
+            <button type="button" className={`btn btn-sm ${tab === 'google' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setTab('google')}>
+              Google Sheets &amp; Calendar
             </button>
             <button type="button" className={`btn btn-sm ${tab === 'exports' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setTab('exports')}>
               CSV Export &amp; Logs ({state.events.length})
@@ -606,6 +640,106 @@ export default function ConnectorsPage({ refreshKey, onNavigate, onToast }) {
                   Test Medical Guardrail Alert
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'google' && (
+        <div className="workspace-grid">
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">Live Google Sheets &amp; Calendar Sync</h2>
+              <span className="badge badge-info">{googleMode === 'mock' ? 'Offline Simulated Sync' : googleMode.toUpperCase()}</span>
+            </div>
+            <p className="muted" style={{ fontSize: '0.82rem', marginTop: 0 }}>
+              Automatically appends rows to Google Sheets on COD confirmations &amp; Hot leads, and creates Calendar events for Clinic, Salon, Real Estate &amp; School bookings inside this workspace.
+            </p>
+            <form onSubmit={saveGoogleSyncConfig}>
+              <div className="form-group">
+                <label>Sync Delivery Mode</label>
+                <select value={googleMode} onChange={(e) => setGoogleMode(e.target.value)}>
+                  <option value="mock">Mock Mode (100% Offline SQLite Sync Feed)</option>
+                  <option value="live">Live Google Webhook &amp; Calendar OAuth API</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label>Google Sheets / Apps Script Webhook URL</label>
+                <input
+                  type="text"
+                  value={googleWebhookUrl}
+                  onChange={(e) => setGoogleWebhookUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                />
+              </div>
+              <div className="form-group">
+                <label>Google Calendar ID</label>
+                <input
+                  type="text"
+                  value={googleCalendarId}
+                  onChange={(e) => setGoogleCalendarId(e.target.value)}
+                  placeholder="primary"
+                />
+              </div>
+              <div className="form-group">
+                <label>
+                  Google OAuth Token {googleState?.oauth_token_set ? '(Encrypted on server)' : '(Optional offline)'}
+                </label>
+                <input
+                  type="password"
+                  value={googleOauthToken}
+                  onChange={(e) => setGoogleOauthToken(e.target.value)}
+                  placeholder="Leave blank offline or paste Bearer OAuth token"
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button type="submit" className="btn btn-primary btn-sm">
+                  Save Google Sync Config
+                </button>
+                <button type="button" className="btn btn-outline btn-sm" onClick={runGoogleTestSync}>
+                  Run Live Sheet + Calendar Test Sync
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">Workspace Google Sync Log ({googleState?.events?.length || 0})</h2>
+              <span className="badge badge-success">Tenant Scoped</span>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Service</th>
+                    <th>Action</th>
+                    <th>Summary</th>
+                    <th>Mode</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(googleState?.events || []).map((ev) => (
+                    <tr key={ev.id}>
+                      <td className="muted">{ev.created_at}</td>
+                      <td><strong>{ev.service}</strong></td>
+                      <td><code>{ev.action}</code></td>
+                      <td>{ev.summary}</td>
+                      <td><span className="badge badge-info">{ev.delivery_mode}</span></td>
+                      <td><span className={statusBadgeClass(ev.status)}>{ev.status}</span></td>
+                    </tr>
+                  ))}
+                  {(!googleState?.events || googleState.events.length === 0) && (
+                    <tr>
+                      <td colSpan="6" className="muted" style={{ textAlign: 'center', padding: '1rem' }}>
+                        No sync events yet in this workspace. Confirm a COD order, book a Clinic slot, or click Test Sync.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

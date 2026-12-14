@@ -1,4 +1,4 @@
-import { addMessage, getDb, getMessages, getSetting, logConnectorEvent, logWebhook, nowStamp, plain, plainAll } from './db.js';
+import { addMessage, currentWorkspaceId, getDb, getMessages, getSetting, logConnectorEvent, logWebhook, nowStamp, plain, plainAll, runWithWorkspace } from './db.js';
 import { dispatchFollowupStep } from './aiEngine.js';
 
 const NICHE_TABLES = {
@@ -21,17 +21,18 @@ function safeJson(str, fallback) {
 
 export function listInboxThreads(filter = 'escalated') {
   const db = getDb();
-  const assignments = plainAll(db.prepare('SELECT * FROM thread_assignments').all());
+  const wsId = currentWorkspaceId();
+  const assignments = plainAll(db.prepare('SELECT * FROM thread_assignments WHERE workspace_id = ?').all(wsId));
   const assignMap = new Map(assignments.map((a) => [`${a.niche}:${a.thread_id}`, a]));
   const items = [];
 
   for (const [niche, meta] of Object.entries(NICHE_TABLES)) {
     const whereClause =
       filter === 'escalated'
-        ? `WHERE bot_paused = 1 OR LOWER(${meta.statusCol}) LIKE '%handoff%'`
-        : '';
+        ? `WHERE workspace_id = ? AND (bot_paused = 1 OR LOWER(${meta.statusCol}) LIKE '%handoff%')`
+        : 'WHERE workspace_id = ?';
     const rows = plainAll(
-      db.prepare(`SELECT ${meta.codeCol} AS tid, ${meta.nameCol} AS customer_name, phone, ${meta.statusCol} AS status, bot_paused FROM ${meta.table} ${whereClause}`).all()
+      db.prepare(`SELECT ${meta.codeCol} AS tid, ${meta.nameCol} AS customer_name, phone, ${meta.statusCol} AS status, bot_paused FROM ${meta.table} ${whereClause}`).all(wsId)
     );
 
     for (const row of rows) {
@@ -68,14 +69,15 @@ export function getInboxThreadDetail(niche, threadId) {
   const meta = NICHE_TABLES[niche];
   if (!meta) return { error: 'Unsupported niche' };
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const row = plain(
     db
-      .prepare(`SELECT ${meta.codeCol} AS tid, ${meta.nameCol} AS customer_name, phone, ${meta.statusCol} AS status, bot_paused FROM ${meta.table} WHERE ${meta.codeCol} = ?`)
-      .get(threadId)
+      .prepare(`SELECT ${meta.codeCol} AS tid, ${meta.nameCol} AS customer_name, phone, ${meta.statusCol} AS status, bot_paused FROM ${meta.table} WHERE workspace_id = ? AND ${meta.codeCol} = ?`)
+      .get(wsId, threadId)
   );
   if (!row) return { error: 'Thread not found' };
 
-  const assignRow = plain(db.prepare('SELECT * FROM thread_assignments WHERE niche = ? AND thread_id = ?').get(niche, threadId));
+  const assignRow = plain(db.prepare('SELECT * FROM thread_assignments WHERE workspace_id = ? AND niche = ? AND thread_id = ?').get(wsId, niche, threadId));
   return {
     niche,
     niche_label: meta.label,
@@ -95,7 +97,8 @@ export function assignInboxThread({ niche, thread_id, assigned_agent, note, sla_
   const meta = NICHE_TABLES[niche];
   if (!meta) return { error: 'Unsupported niche' };
   const db = getDb();
-  const existing = plain(db.prepare('SELECT * FROM thread_assignments WHERE niche = ? AND thread_id = ?').get(niche, thread_id));
+  const wsId = currentWorkspaceId();
+  const existing = plain(db.prepare('SELECT * FROM thread_assignments WHERE workspace_id = ? AND niche = ? AND thread_id = ?').get(wsId, niche, thread_id));
   const notes = safeJson(existing?.notes_json || '[]', []);
   if (note && String(note).trim()) {
     notes.push({
@@ -108,10 +111,10 @@ export function assignInboxThread({ niche, thread_id, assigned_agent, note, sla_
   const nextPriority = ['High', 'Urgent', 'Normal'].includes(sla_priority) ? sla_priority : existing?.sla_priority || 'High';
 
   db.prepare(
-    `INSERT INTO thread_assignments (niche, thread_id, assigned_agent, sla_priority, notes_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(niche, thread_id) DO UPDATE SET assigned_agent = excluded.assigned_agent, sla_priority = excluded.sla_priority, notes_json = excluded.notes_json, updated_at = excluded.updated_at`
-  ).run(niche, thread_id, nextAgent, nextPriority, JSON.stringify(notes), nowStamp());
+    `INSERT INTO thread_assignments (workspace_id, niche, thread_id, assigned_agent, sla_priority, notes_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(workspace_id, niche, thread_id) DO UPDATE SET assigned_agent = excluded.assigned_agent, sla_priority = excluded.sla_priority, notes_json = excluded.notes_json, updated_at = excluded.updated_at`
+  ).run(wsId, niche, thread_id, nextAgent, nextPriority, JSON.stringify(notes), nowStamp());
 
   logWebhook(niche, 'inbox.thread_assigned', 'outbound', { thread_id, assigned_agent: nextAgent, sla_priority: nextPriority });
   return { ok: true, assigned_agent: nextAgent, sla_priority: nextPriority, internal_notes: notes };
@@ -121,10 +124,11 @@ export function replyInboxThread({ niche, thread_id, text }) {
   const meta = NICHE_TABLES[niche];
   if (!meta) return { error: 'Unsupported niche' };
   const db = getDb();
-  const exists = db.prepare(`SELECT 1 FROM ${meta.table} WHERE ${meta.codeCol} = ?`).get(thread_id);
+  const wsId = currentWorkspaceId();
+  const exists = db.prepare(`SELECT 1 FROM ${meta.table} WHERE workspace_id = ? AND ${meta.codeCol} = ?`).get(wsId, thread_id);
   if (!exists) return { error: 'Thread not found' };
 
-  db.prepare(`UPDATE ${meta.table} SET bot_paused = 1 WHERE ${meta.codeCol} = ?`).run(thread_id);
+  db.prepare(`UPDATE ${meta.table} SET bot_paused = 1 WHERE workspace_id = ? AND ${meta.codeCol} = ?`).run(wsId, thread_id);
   addMessage(niche, thread_id, 'human', String(text).trim());
   logWebhook(niche, 'inbox.human_replied', 'outbound', { thread_id, message: String(text).trim() });
   logConnectorEvent('inbox', 'inbox.agent.replied', thread_id, 'local', 'Sent (Bot Paused)', { niche, thread_id });
@@ -135,14 +139,15 @@ export function resolveInboxThread({ niche, thread_id }) {
   const meta = NICHE_TABLES[niche];
   if (!meta) return { error: 'Unsupported niche' };
   const db = getDb();
-  const row = plain(db.prepare(`SELECT ${meta.statusCol} AS status FROM ${meta.table} WHERE ${meta.codeCol} = ?`).get(thread_id));
+  const wsId = currentWorkspaceId();
+  const row = plain(db.prepare(`SELECT ${meta.statusCol} AS status FROM ${meta.table} WHERE workspace_id = ? AND ${meta.codeCol} = ?`).get(wsId, thread_id));
   if (!row) return { error: 'Thread not found' };
 
   const currentStatus = String(row.status || '');
   if (meta.statusCol === 'status' && currentStatus.toLowerCase().includes('handoff')) {
-    db.prepare(`UPDATE ${meta.table} SET bot_paused = 0, status = 'Resolved (AI Active)' WHERE ${meta.codeCol} = ?`).run(thread_id);
+    db.prepare(`UPDATE ${meta.table} SET bot_paused = 0, status = 'Resolved (AI Active)' WHERE workspace_id = ? AND ${meta.codeCol} = ?`).run(wsId, thread_id);
   } else {
-    db.prepare(`UPDATE ${meta.table} SET bot_paused = 0 WHERE ${meta.codeCol} = ?`).run(thread_id);
+    db.prepare(`UPDATE ${meta.table} SET bot_paused = 0 WHERE workspace_id = ? AND ${meta.codeCol} = ?`).run(wsId, thread_id);
   }
 
   assignInboxThread({ niche, thread_id, sla_priority: 'Normal', note: 'Issue resolved — automated assistant resumed.' });
@@ -162,76 +167,84 @@ export function enqueueScheduledJob({ job_type, niche, thread_id, ref_code = '',
   const jobCode = `JOB-${Math.floor(1000 + Math.random() * 8999)}`;
   const targetAt = run_at || nowStamp(Number(delay_minutes || 0) * 60_000);
   db.prepare(
-    'INSERT INTO scheduled_jobs (job_code, job_type, niche, thread_id, ref_code, title, run_at, status, result_json, created_at, executed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(jobCode, job_type, niche, thread_id, ref_code, title || `${job_type} (${thread_id})`, targetAt, 'Pending', '{}', nowStamp(), '');
+    'INSERT INTO scheduled_jobs (workspace_id, job_code, job_type, niche, thread_id, ref_code, title, run_at, status, result_json, created_at, executed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(currentWorkspaceId(), jobCode, job_type, niche, thread_id, ref_code, title || `${job_type} (${thread_id})`, targetAt, 'Pending', '{}', nowStamp(), '');
   return jobCode;
 }
 
 export function listScheduledJobs() {
-  return plainAll(getDb().prepare('SELECT * FROM scheduled_jobs ORDER BY id DESC LIMIT 40').all());
+  return plainAll(getDb().prepare('SELECT * FROM scheduled_jobs WHERE workspace_id = ? ORDER BY id DESC LIMIT 40').all(currentWorkspaceId()));
 }
 
 export function cancelScheduledJob(jobCode) {
   const db = getDb();
-  const res = db.prepare("UPDATE scheduled_jobs SET status = 'Cancelled', executed_at = ? WHERE job_code = ? AND status = 'Pending'").run(nowStamp(), jobCode);
+  const res = db
+    .prepare("UPDATE scheduled_jobs SET status = 'Cancelled', executed_at = ? WHERE workspace_id = ? AND job_code = ? AND status = 'Pending'")
+    .run(nowStamp(), currentWorkspaceId(), jobCode);
   return { ok: res.changes > 0 };
 }
 
-export function processDueJobs({ forceAll = false } = {}) {
+export function processDueJobs({ forceAll = false, allWorkspaces = false } = {}) {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const nowStr = nowStamp();
   const langMode = getSetting('lang_mode', 'en');
-  const pending = plainAll(db.prepare("SELECT * FROM scheduled_jobs WHERE status = 'Pending' ORDER BY id ASC").all());
+  const pending = allWorkspaces
+    ? plainAll(db.prepare("SELECT * FROM scheduled_jobs WHERE status = 'Pending' ORDER BY id ASC").all())
+    : plainAll(db.prepare("SELECT * FROM scheduled_jobs WHERE workspace_id = ? AND status = 'Pending' ORDER BY id ASC").all(wsId));
   const executed = [];
 
   for (const job of pending) {
     const isDue = forceAll || String(job.run_at) <= nowStr;
     if (!isDue) continue;
 
-    let nextStatus = 'Completed';
-    let result = { ok: true };
+    runWithWorkspace(job.workspace_id || 1, () => {
+      const jobWs = Number(job.workspace_id || 1);
+      let nextStatus = 'Completed';
+      let result = { ok: true };
 
-    if (job.job_type === 'followup_nudge') {
-      const res = dispatchFollowupStep(job.ref_code);
-      if (res?.error && String(res.error).includes('Replied')) {
-        nextStatus = 'Skipped (Replied)';
-      } else if (res?.error) {
-        nextStatus = 'Completed';
+      if (job.job_type === 'followup_nudge') {
+        const res = dispatchFollowupStep(job.ref_code);
+        if (res?.error && String(res.error).includes('Replied')) {
+          nextStatus = 'Skipped (Replied)';
+        } else if (res?.error) {
+          nextStatus = 'Completed';
+        }
+        result = res;
+      } else if (job.job_type === 'appt_reminder_24h') {
+        const table = job.niche === 'salon' ? 'salon_bookings' : 'clinic_appointments';
+        const appt = plain(db.prepare(`SELECT * FROM ${table} WHERE workspace_id = ? AND booking_code = ?`).get(jobWs, job.ref_code));
+        if (appt) {
+          db.prepare(`UPDATE ${table} SET reminder_sent = 1 WHERE workspace_id = ? AND booking_code = ?`).run(jobWs, job.ref_code);
+          const name = appt.patient_name || appt.client_name || 'Guest';
+          const btnPrefix = job.niche === 'salon' ? 'salon_confirm' : 'confirm_appt';
+          const reschedPrefix = job.niche === 'salon' ? 'salon_resched' : 'reschedule_appt';
+          const msgText =
+            langMode === 'ur-script'
+              ? `خودکار 24 گھنٹے کی یاد دہانی: محترم ${name}، کل ${appt.appt_time} بجے آپ کی ${appt.service_name} اپائنٹمنٹ طے ہے۔ براہ کرم تصدیق کریں:`
+              : langMode === 'ur'
+                ? `24h Reminder: Assalam-o-Alaikum ${name}! Kal ${appt.appt_time} par aap ki **${appt.service_name}** appointment confirm karne ke liye button dabain:`
+                : `**Automated 24h Reminder:** Hi ${name}, confirming your **${appt.service_name}** slot tomorrow at **${appt.appt_time}**. Tap below:`;
+          addMessage(job.niche, job.thread_id, 'bot', msgText, [
+            { id: `${btnPrefix}:${job.ref_code}`, label: 'Confirm Slot' },
+            { id: `${reschedPrefix}:${job.ref_code}`, label: 'Reschedule' },
+          ]);
+          logWebhook(job.niche, 'scheduler.reminder_24h_sent', 'outbound', { booking_code: job.ref_code });
+        }
+      } else if (job.job_type === 'broadcast_send') {
+        db.prepare("UPDATE broadcast_campaigns SET status = 'Completed' WHERE workspace_id = ? AND campaign_code = ?").run(jobWs, job.ref_code);
+        logWebhook('growth', 'scheduler.broadcast_executed', 'outbound', { campaign_code: job.ref_code });
       }
-      result = res;
-    } else if (job.job_type === 'appt_reminder_24h') {
-      const table = job.niche === 'salon' ? 'salon_bookings' : 'clinic_appointments';
-      const appt = plain(db.prepare(`SELECT * FROM ${table} WHERE booking_code = ?`).get(job.ref_code));
-      if (appt) {
-        db.prepare(`UPDATE ${table} SET reminder_sent = 1 WHERE booking_code = ?`).run(job.ref_code);
-        const name = appt.patient_name || appt.client_name || 'Guest';
-        const btnPrefix = job.niche === 'salon' ? 'salon_confirm' : 'confirm_appt';
-        const reschedPrefix = job.niche === 'salon' ? 'salon_resched' : 'reschedule_appt';
-        const msgText =
-          langMode === 'ur-script'
-            ? `خودکار 24 گھنٹے کی یاد دہانی: محترم ${name}، کل ${appt.appt_time} بجے آپ کی ${appt.service_name} اپائنٹمنٹ طے ہے۔ براہ کرم تصدیق کریں:`
-            : langMode === 'ur'
-              ? `24h Reminder: Assalam-o-Alaikum ${name}! Kal ${appt.appt_time} par aap ki **${appt.service_name}** appointment confirm karne ke liye button dabain:`
-              : `**Automated 24h Reminder:** Hi ${name}, confirming your **${appt.service_name}** slot tomorrow at **${appt.appt_time}**. Tap below:`;
-        addMessage(job.niche, job.thread_id, 'bot', msgText, [
-          { id: `${btnPrefix}:${job.ref_code}`, label: 'Confirm Slot' },
-          { id: `${reschedPrefix}:${job.ref_code}`, label: 'Reschedule' },
-        ]);
-        logWebhook(job.niche, 'scheduler.reminder_24h_sent', 'outbound', { booking_code: job.ref_code });
-      }
-    } else if (job.job_type === 'broadcast_send') {
-      db.prepare("UPDATE broadcast_campaigns SET status = 'Completed' WHERE campaign_code = ?").run(job.ref_code);
-      logWebhook('growth', 'scheduler.broadcast_executed', 'outbound', { campaign_code: job.ref_code });
-    }
 
-    db.prepare('UPDATE scheduled_jobs SET status = ?, result_json = ?, executed_at = ? WHERE id = ?').run(
-      nextStatus,
-      JSON.stringify(result),
-      nowStr,
-      job.id
-    );
-    logConnectorEvent('scheduler', `scheduler.${job.job_type}`, job.job_code, 'worker', nextStatus, result);
-    executed.push({ job_code: job.job_code, job_type: job.job_type, status: nextStatus, result });
+      db.prepare('UPDATE scheduled_jobs SET status = ?, result_json = ?, executed_at = ? WHERE id = ?').run(
+        nextStatus,
+        JSON.stringify(result),
+        nowStr,
+        job.id
+      );
+      logConnectorEvent('scheduler', `scheduler.${job.job_type}`, job.job_code, 'worker', nextStatus, result);
+      executed.push({ job_code: job.job_code, job_type: job.job_type, status: nextStatus, result });
+    });
   }
 
   return { checked_at: nowStr, executed_count: executed.length, executed };
@@ -241,7 +254,7 @@ export function startSchedulerWorker(intervalMs = 15_000) {
   if (schedulerTimer) return;
   schedulerTimer = setInterval(() => {
     try {
-      processDueJobs({ forceAll: false });
+      processDueJobs({ forceAll: false, allWorkspaces: true });
     } catch {
       // Keep worker alive on transient DB locks
     }

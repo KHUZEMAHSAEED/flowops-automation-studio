@@ -1,5 +1,6 @@
 import {
   addMessage,
+  currentWorkspaceId,
   effectiveMarketConfig,
   formatMoney,
   getDb,
@@ -15,6 +16,7 @@ import { searchKnowledgeBase } from './kb.js';
 import { trackParcel } from './couriers.js';
 import { dispatchAlert } from './connectors.js';
 import { createPaymentLink, evaluateCodOrderRisk, markPaymentLinkPaid, recordBuyerRiskOutcome } from './payments.js';
+import { createGoogleCalendarEvent, syncRowToGoogleSheet } from './googleSync.js';
 
 async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt) {
   const hits = searchKnowledgeBase(niche, queryText, 2);
@@ -164,12 +166,13 @@ export async function callLiveLlm(systemPrompt, userPrompt) {
 
 export async function handleCodMessage(orderCode, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mode = getSetting('market_mode', 'pk');
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
 
-  const order = plain(db.prepare('SELECT * FROM cod_orders WHERE order_code = ?').get(orderCode));
+  const order = plain(db.prepare('SELECT * FROM cod_orders WHERE workspace_id = ? AND order_code = ?').get(wsId, orderCode));
   if (!order) return { error: 'Order thread not found' };
 
   const displayText = text.trim() || buttonId;
@@ -185,8 +188,8 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
   let meta = {};
 
   const lastBot = db
-    .prepare("SELECT meta FROM messages WHERE niche = 'cod' AND thread_id = ? AND sender = 'bot' ORDER BY id DESC LIMIT 1")
-    .get(orderCode);
+    .prepare("SELECT meta FROM messages WHERE workspace_id = ? AND niche = 'cod' AND thread_id = ? AND sender = 'bot' ORDER BY id DESC LIMIT 1")
+    .get(wsId, orderCode);
   let lastMeta = {};
   try {
     lastMeta = lastBot?.meta ? JSON.parse(lastBot.meta) : {};
@@ -203,8 +206,8 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
 
   if (buttonId.startsWith('confirm_order:')) {
     const paidDeposit = db
-      .prepare("SELECT * FROM payment_links WHERE niche = 'cod' AND thread_id = ? AND status = 'Paid'")
-      .get(orderCode);
+      .prepare("SELECT * FROM payment_links WHERE workspace_id = ? AND niche = 'cod' AND thread_id = ? AND status = 'Paid'")
+      .get(wsId, orderCode);
     const risk = evaluateCodOrderRisk({
       phone: order.phone,
       customer_name: order.customer_name,
@@ -214,7 +217,7 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
     });
 
     if (risk.require_deposit && !paidDeposit) {
-      db.prepare("UPDATE cod_orders SET status = 'Awaiting Deposit' WHERE order_code = ?").run(orderCode);
+      db.prepare("UPDATE cod_orders SET status = 'Awaiting Deposit' WHERE workspace_id = ? AND order_code = ?").run(wsId, orderCode);
       const link = createPaymentLink({
         niche: 'cod',
         thread_id: orderCode,
@@ -262,10 +265,16 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
       order.tracking_code === 'PENDING' || order.tracking_code === 'CART-DROP'
         ? (mode === 'pk' ? 'PX-' : 'AX-') + randomInt(100000, 999999)
         : order.tracking_code;
-    db.prepare("UPDATE cod_orders SET status = 'COD-Confirmed', tracking_code = ?, rto_saved = 0 WHERE order_code = ?").run(
+    db.prepare("UPDATE cod_orders SET status = 'COD-Confirmed', tracking_code = ?, rto_saved = 0 WHERE workspace_id = ? AND order_code = ?").run(
       tracking,
+      wsId,
       orderCode
     );
+    await syncRowToGoogleSheet({
+      niche: 'cod',
+      record_type: 'cod_order_confirmed',
+      row: { order_code: orderCode, customer: order.customer_name, city: order.city, amount: order.amount, tracking_code: tracking },
+    });
     reply = isUr
       ? `Order **#${orderCode} CONFIRM** ho gaya! Shopify mein \`COD-Confirmed\` tag lag gaya aur ${order.courier} ke zariye 2–3 working days mein deliver ho jayega.`
       : `Order #${orderCode} is **CONFIRMED**! Tagged \`COD-Confirmed\` in Shopify and queued for ${order.courier} dispatch (Tracking: \`${tracking}\`).\n\nEstimated delivery: ${mode === 'pk' ? '2–3 working days' : '1–2 working days'}. Reply anytime to track your parcel!`;
@@ -286,7 +295,7 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
     });
   } else if (buttonId.startsWith('cancel_order:')) {
     const saved = mkt.cod_rto_cost;
-    db.prepare("UPDATE cod_orders SET status = 'Cancelled (Saved RTO)', rto_saved = ? WHERE order_code = ?").run(saved, orderCode);
+    db.prepare("UPDATE cod_orders SET status = 'Cancelled (Saved RTO)', rto_saved = ? WHERE workspace_id = ? AND order_code = ?").run(saved, wsId, orderCode);
     recordBuyerRiskOutcome(order.phone, order.customer_name, 'rto', `Cancelled COD order #${orderCode}`);
     reply = isUr
       ? `Order **#${orderCode}** dispatch se pehle hi **cancel** kar diya gaya hai — parcel nahi bheja jayega.\n\n(Store Fayda: ${formatMoney(saved, order.currency)} return courier charges bach gaye!) Wajah bata sakte hain?`
@@ -314,7 +323,7 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
       : "Thank you for the feedback! If you'd like to reorder anytime, just message us here.";
     logWebhook('cod', 'whatsapp.cancel_feedback', 'inbound', { order_code: orderCode, reason: displayText });
   } else if (lastMeta.awaiting_address) {
-    db.prepare('UPDATE cod_orders SET address = ? WHERE order_code = ?').run(displayText, orderCode);
+    db.prepare('UPDATE cod_orders SET address = ? WHERE workspace_id = ? AND order_code = ?').run(displayText, wsId, orderCode);
     reply = isUr
       ? `Order **#${orderCode}** ka address update ho gaya:\n\`${displayText}\`\n\nKya ab dispatch confirm karein?`
       : `Address updated for **#${orderCode}** to:\n\`${displayText}\`\n\nWould you like to confirm dispatch now?`;
@@ -325,8 +334,8 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
     logWebhook('cod', 'shopify.order.address_updated', 'outbound', { order_code: orderCode, new_address: displayText });
   } else if (containsAny(displayText, ['human', 'agent', 'manager', 'staff', 'complaint', 'angry', 'bad', 'scam', 'fake', 'baat', 'insan'])) {
     db.prepare(
-      "UPDATE cod_orders SET bot_paused = 1, status = CASE WHEN status = 'Pending Confirmation' THEN 'Human Handoff' ELSE status END WHERE order_code = ?"
-    ).run(orderCode);
+      "UPDATE cod_orders SET bot_paused = 1, status = CASE WHEN status = 'Pending Confirmation' THEN 'Human Handoff' ELSE status END WHERE workspace_id = ? AND order_code = ?"
+    ).run(wsId, orderCode);
     reply = isUr
       ? `Maine automated bot pause kar diya hai aur **#${orderCode}** ko seedha hamare senior support agent ko forward kar diya hai. ${mkt.cod_store_name} se abhi team member rabta karega.`
       : `I've paused the automated assistant and routed **#${orderCode}** directly to a senior human support agent. Someone from ${mkt.cod_store_name} will reply right here shortly.`;
@@ -454,8 +463,8 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
 export function clinicAvailableSlots(date) {
   const allSlots = ['11:30 AM', '12:00 PM', '02:30 PM', '04:00 PM', '06:00 PM', '07:30 PM'];
   const takenRows = getDb()
-    .prepare("SELECT appt_time FROM clinic_appointments WHERE appt_date = ? AND status NOT IN ('Cancelled', 'Inquiry Only')")
-    .all(date);
+    .prepare("SELECT appt_time FROM clinic_appointments WHERE workspace_id = ? AND appt_date = ? AND status NOT IN ('Cancelled', 'Inquiry Only')")
+    .all(currentWorkspaceId(), date);
   const taken = new Set(takenRows.map((r) => r.appt_time));
   return allSlots.filter((s) => !taken.has(s));
 }
@@ -484,22 +493,24 @@ function matchClinicService(text, services) {
 
 export async function handleClinicMessage(threadId, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mode = getSetting('market_mode', 'pk');
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
-  let thread = plain(db.prepare('SELECT * FROM clinic_threads WHERE thread_id = ?').get(threadId));
+  let thread = plain(db.prepare('SELECT * FROM clinic_threads WHERE workspace_id = ? AND thread_id = ?').get(wsId, threadId));
   if (!thread) {
-    db.prepare('INSERT INTO clinic_threads (thread_id, patient_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    db.prepare('INSERT INTO clinic_threads (workspace_id, thread_id, patient_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      wsId,
       threadId,
       'Walk-In Lead',
       mkt.phone_placeholder,
       'idle',
       nowStamp()
     );
-    thread = plain(db.prepare('SELECT * FROM clinic_threads WHERE thread_id = ?').get(threadId));
+    thread = plain(db.prepare('SELECT * FROM clinic_threads WHERE workspace_id = ? AND thread_id = ?').get(wsId, threadId));
   }
 
   const displayText = text.trim() || buttonId;
@@ -533,7 +544,7 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
       'daant',
     ])
   ) {
-    db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+    db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE workspace_id = ? AND thread_id = ?').run(nowStamp(), wsId, threadId);
     const reply = isUr
       ? "**Medical Safety Notice:** Maaf kijiye, main aik automated appointment assistant hoon aur medical mashwara, diagnosis, ya dawai prescribe nahi kar sakti.\n\nAgar shadeed dard ya emergency hai to foran qareebi hospital jayein. Warna maine **hamare doctor aur reception desk ko alert** bhej diya hai — woh aap ko abhi call kar rahe hain."
       : "**Medical Safety Notice:** I'm an automated scheduling assistant and cannot provide medical advice, diagnoses, or prescriptions.\n\nIf you are experiencing severe pain or an emergency, please visit the nearest hospital immediately. Otherwise, I have **alerted our doctor & reception desk** to call you right away.";
@@ -560,7 +571,7 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
 
   if (buttonId.startsWith('confirm_appt:')) {
     const code = buttonId.slice('confirm_appt:'.length);
-    db.prepare("UPDATE clinic_appointments SET status = 'Confirmed (Reminder)' WHERE booking_code = ?").run(code);
+    db.prepare("UPDATE clinic_appointments SET status = 'Confirmed (Reminder)' WHERE workspace_id = ? AND booking_code = ?").run(wsId, code);
     reply = isUr
       ? `Shukriya! Aap ki appointment **#${code}** confirm ho gayi hai. Hum aap ka ${mkt.clinic_name} par intezar kareinge.`
       : `Thank you! Your appointment **#${code}** is confirmed. We'll see you at ${mkt.clinic_name}.`;
@@ -578,9 +589,9 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     const code = buttonId.slice('reschedule_appt:'.length);
     const slots = clinicAvailableSlots(tomorrow);
     db.prepare(
-      "UPDATE clinic_threads SET state = 'pick_slot', pending_service = COALESCE((SELECT service_name FROM clinic_appointments WHERE booking_code = ?), ''), pending_date = ?, updated_at = ? WHERE thread_id = ?"
-    ).run(code, tomorrow, nowStamp(), threadId);
-    db.prepare("UPDATE clinic_appointments SET status = 'Rescheduled' WHERE booking_code = ?").run(code);
+      "UPDATE clinic_threads SET state = 'pick_slot', pending_service = COALESCE((SELECT service_name FROM clinic_appointments WHERE workspace_id = ? AND booking_code = ?), ''), pending_date = ?, updated_at = ? WHERE workspace_id = ? AND thread_id = ?"
+    ).run(wsId, code, tomorrow, nowStamp(), wsId, threadId);
+    db.prepare("UPDATE clinic_appointments SET status = 'Rescheduled' WHERE workspace_id = ? AND booking_code = ?").run(wsId, code);
     reply = isUr
       ? `Koi masla nahi! **${tomorrow}** ke liye naya available slot select karein (#${code} update karne ke liye):`
       : `No problem! Let's pick a fresh time slot for **${tomorrow}** (replacing #${code}):`;
@@ -630,10 +641,11 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     const svc = services.find((s) => Number(s.id) === svcId);
     if (svc) {
       const slots = clinicAvailableSlots(tomorrow);
-      db.prepare("UPDATE clinic_threads SET state = 'pick_slot', pending_service = ?, pending_date = ?, updated_at = ? WHERE thread_id = ?").run(
+      db.prepare("UPDATE clinic_threads SET state = 'pick_slot', pending_service = ?, pending_date = ?, updated_at = ? WHERE workspace_id = ? AND thread_id = ?").run(
         svc.name,
         tomorrow,
         nowStamp(),
+        wsId,
         threadId
       );
       const fee = mode === 'pk' ? svc.price_pk : svc.price_intl;
@@ -651,9 +663,17 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     const bookingCode = `APT-${randomInt(400, 999)}`;
 
     db.prepare(
-      'INSERT INTO clinic_appointments (booking_code, patient_name, phone, service_name, doctor, appt_date, appt_time, fee, currency, status, reminder_sent, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-    ).run(bookingCode, thread.patient_name, thread.phone, svc.name, svc.doctor, date, time, fee, mkt.currency, 'Booked', 'WhatsApp AI Receptionist', nowStamp());
-    db.prepare("UPDATE clinic_threads SET state = 'idle', pending_service = '', updated_at = ? WHERE thread_id = ?").run(nowStamp(), threadId);
+      'INSERT INTO clinic_appointments (workspace_id, booking_code, patient_name, phone, service_name, doctor, appt_date, appt_time, fee, currency, status, reminder_sent, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+    ).run(wsId, bookingCode, thread.patient_name, thread.phone, svc.name, svc.doctor, date, time, fee, mkt.currency, 'Booked', 'WhatsApp AI Receptionist', nowStamp());
+    db.prepare("UPDATE clinic_threads SET state = 'idle', pending_service = '', updated_at = ? WHERE workspace_id = ? AND thread_id = ?").run(nowStamp(), wsId, threadId);
+    await createGoogleCalendarEvent({
+      niche: 'clinic',
+      title: `${svc.name} (${svc.doctor})`,
+      date,
+      time,
+      customer_name: thread.patient_name,
+      duration_mins: svc.duration_mins,
+    });
 
     reply = isUr
       ? `Appointment **#${bookingCode} BOOK** ho gayi hai! Clinic calendar mein slot lock kar diya gaya hai aur visit se 24 ghante pehle reminder message aa jayega.`
@@ -679,10 +699,11 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     const matched = matchClinicService(displayText, services);
     if (matched) {
       const slots = clinicAvailableSlots(tomorrow);
-      db.prepare("UPDATE clinic_threads SET state = 'pick_slot', pending_service = ?, pending_date = ?, updated_at = ? WHERE thread_id = ?").run(
+      db.prepare("UPDATE clinic_threads SET state = 'pick_slot', pending_service = ?, pending_date = ?, updated_at = ? WHERE workspace_id = ? AND thread_id = ?").run(
         matched.name,
         tomorrow,
         nowStamp(),
+        wsId,
         threadId
       );
       const fee = mode === 'pk' ? matched.price_pk : matched.price_intl;
@@ -725,14 +746,15 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
 
 export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const lead = plain(
     db
       .prepare(
-        'SELECT l.*, c.name AS client_name, c.industry, c.routing_channel, c.currency FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id WHERE l.lead_code = ?'
+        'SELECT l.*, c.name AS client_name, c.industry, c.routing_channel, c.currency FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id WHERE l.workspace_id = ? AND l.lead_code = ?'
       )
-      .get(leadCode)
+      .get(wsId, leadCode)
   );
   if (!lead) return { error: 'Agency lead thread not found' };
 
@@ -748,13 +770,13 @@ export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
   let meta = {};
 
   if (buttonId === `book_call:${leadCode}`) {
-    db.prepare("UPDATE agency_leads SET status = 'Call Booked' WHERE lead_code = ?").run(leadCode);
+    db.prepare("UPDATE agency_leads SET status = 'Call Booked' WHERE workspace_id = ? AND lead_code = ?").run(wsId, leadCode);
     reply = isUr
       ? `**${lead.client_name}** ke sath aap ki discovery call confirm ho gayi hai! Calendar invite aur WhatsApp link bhej diya gaya hai.`
       : `Discovery call confirmed for **${lead.client_name}**! Calendar invite & WhatsApp link sent. Your assigned specialist has your full qualification summary ready.`;
     logWebhook('agency', 'agency.client_call.booked', 'outbound', { client: lead.client_name, lead_code: leadCode });
   } else if (!lead.need_answer) {
-    db.prepare('UPDATE agency_leads SET need_answer = ? WHERE lead_code = ?').run(displayText, leadCode);
+    db.prepare('UPDATE agency_leads SET need_answer = ? WHERE workspace_id = ? AND lead_code = ?').run(displayText, wsId, leadCode);
     reply = isUr
       ? 'Samajh gaya! Is ke liye aap ka approximate **budget range** kya hai?'
       : 'Got it! What approximate **budget range** are you allocating for this?';
@@ -778,7 +800,7 @@ export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
       'budget:low': 'Under budget',
     };
     const budgetLabel = budgetMap[buttonId] || displayText;
-    db.prepare('UPDATE agency_leads SET budget_answer = ? WHERE lead_code = ?').run(budgetLabel, leadCode);
+    db.prepare('UPDATE agency_leads SET budget_answer = ? WHERE workspace_id = ? AND lead_code = ?').run(budgetLabel, wsId, leadCode);
     reply = isUr
       ? 'Shukriya! Akhri chota sa sawal: **aap kab tak start karne ka irada rakhte hain?**'
       : 'Thanks! Last quick question: **when are you looking to get started?**';
@@ -840,13 +862,21 @@ export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
       },
     };
 
-    db.prepare('UPDATE agency_leads SET timeline_answer = ?, score = ?, tier = ?, status = ? WHERE lead_code = ?').run(
+    db.prepare('UPDATE agency_leads SET timeline_answer = ?, score = ?, tier = ?, status = ? WHERE workspace_id = ? AND lead_code = ?').run(
       timelineLabel,
       score,
       tier,
       status,
+      wsId,
       leadCode
     );
+    if (tier === 'Hot') {
+      await syncRowToGoogleSheet({
+        niche: 'agency',
+        record_type: 'hot_agency_lead',
+        row: { lead_code: leadCode, client: lead.client_name, lead_name: lead.lead_name, score, status },
+      });
+    }
     logWebhook('agency', 'agency.lead.scored_and_routed', 'outbound', {
       client: lead.client_name,
       lead_code: leadCode,
@@ -878,8 +908,8 @@ export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
 export function realEstateAvailableSlots(date) {
   const allSlots = ['11:00 AM', '12:00 PM', '03:00 PM', '05:30 PM', '07:00 PM'];
   const takenRows = getDb()
-    .prepare("SELECT viewing_time FROM realestate_leads WHERE viewing_date = ? AND status = 'Hot - Viewing Booked'")
-    .all(date);
+    .prepare("SELECT viewing_time FROM realestate_leads WHERE workspace_id = ? AND viewing_date = ? AND status = 'Hot - Viewing Booked'")
+    .all(currentWorkspaceId(), date);
   const taken = new Set(takenRows.map((r) => r.viewing_time));
   return allSlots.filter((s) => !taken.has(s));
 }
@@ -920,13 +950,14 @@ function buildPropertyCard(prop, mode, currency) {
 
 export async function handleRealEstateMessage(leadCode, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mode = getSetting('market_mode', 'pk');
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
-  const lead = plain(db.prepare('SELECT * FROM realestate_leads WHERE lead_code = ?').get(leadCode));
+  const lead = plain(db.prepare('SELECT * FROM realestate_leads WHERE workspace_id = ? AND lead_code = ?').get(wsId, leadCode));
   if (!lead) return { error: 'Real estate lead thread not found' };
 
   const displayText = text.trim() || buttonId;
@@ -943,7 +974,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
   let meta = {};
 
   if (containsAny(displayText, ['human', 'agent', 'dealer', 'call', 'manager', 'baat']) && !buttonId) {
-    db.prepare("UPDATE realestate_leads SET bot_paused = 1, status = 'Human Handoff' WHERE lead_code = ?").run(leadCode);
+    db.prepare("UPDATE realestate_leads SET bot_paused = 1, status = 'Human Handoff' WHERE workspace_id = ? AND lead_code = ?").run(wsId, leadCode);
     reply = isUr
       ? `Maine automated assistant pause kar diya hai aur **#${leadCode}** ko hamare senior property advisor ko transfer kar diya hai. **${mkt.re_agency_name}** se abhi aap ko call/WhatsApp aayegi.`
       : `I've paused automation and routed **#${leadCode}** straight to a senior property advisor at **${mkt.re_agency_name}**. An agent will follow up with you right away.`;
@@ -964,8 +995,16 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
     const prop = matchRealEstateProperty('', properties, lead.property_code);
     const nextScore = Math.max(Number(lead.score || 0), 90);
     db.prepare(
-      "UPDATE realestate_leads SET viewing_date = ?, viewing_time = ?, score = ?, tier = 'Hot', status = 'Hot - Viewing Booked', property_code = ? WHERE lead_code = ?"
-    ).run(date, time, nextScore, prop?.prop_code || lead.property_code, leadCode);
+      "UPDATE realestate_leads SET viewing_date = ?, viewing_time = ?, score = ?, tier = 'Hot', status = 'Hot - Viewing Booked', property_code = ? WHERE workspace_id = ? AND lead_code = ?"
+    ).run(date, time, nextScore, prop?.prop_code || lead.property_code, wsId, leadCode);
+    await createGoogleCalendarEvent({
+      niche: 'realestate',
+      title: `Site Viewing: ${prop?.title || 'Property'}`,
+      date,
+      time,
+      customer_name: lead.lead_name,
+      duration_mins: 45,
+    });
 
     reply = isUr
       ? `Site visit **BOOK** ho gayi hai! Aap ki property viewing **${date} ko ${time}** ke liye lock kar di gayi hai.`
@@ -1001,7 +1040,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
     const propCode = buttonId.slice('re_book_viewing:'.length);
     const prop = matchRealEstateProperty('', properties, propCode);
     if (prop) {
-      db.prepare('UPDATE realestate_leads SET property_code = ? WHERE lead_code = ?').run(prop.prop_code, leadCode);
+      db.prepare('UPDATE realestate_leads SET property_code = ? WHERE workspace_id = ? AND lead_code = ?').run(prop.prop_code, wsId, leadCode);
     }
     const slots = realEstateAvailableSlots(tomorrow);
     reply = isUr
@@ -1013,7 +1052,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
     const propCode = buttonId.slice('re_show_prop:'.length);
     const prop = matchRealEstateProperty('', properties, propCode);
     if (prop) {
-      db.prepare('UPDATE realestate_leads SET property_code = ? WHERE lead_code = ?').run(prop.prop_code, leadCode);
+      db.prepare('UPDATE realestate_leads SET property_code = ? WHERE workspace_id = ? AND lead_code = ?').run(prop.prop_code, wsId, leadCode);
       meta = { card: buildPropertyCard(prop, mode, mkt.currency) };
       reply = isUr
         ? `Yeh rahi **${prop.title}** ki mukammal detail, qeemat, aur Google Maps location:`
@@ -1048,9 +1087,10 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
   ) {
     const prop = matchRealEstateProperty(displayText, properties, lead.property_code);
     if (prop) {
-      db.prepare("UPDATE realestate_leads SET property_code = ?, intent_answer = CASE WHEN intent_answer = '' THEN ? ELSE intent_answer END WHERE lead_code = ?").run(
+      db.prepare("UPDATE realestate_leads SET property_code = ?, intent_answer = CASE WHEN intent_answer = '' THEN ? ELSE intent_answer END WHERE workspace_id = ? AND lead_code = ?").run(
         prop.prop_code,
         prop.intent,
+        wsId,
         leadCode
       );
       meta = { card: buildPropertyCard(prop, mode, mkt.currency) };
@@ -1077,7 +1117,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
       're_intent:rent': 'Commercial / Rental',
     };
     const intentLabel = intentMap[buttonId] || displayText;
-    db.prepare('UPDATE realestate_leads SET intent_answer = ? WHERE lead_code = ?').run(intentLabel, leadCode);
+    db.prepare('UPDATE realestate_leads SET intent_answer = ? WHERE workspace_id = ? AND lead_code = ?').run(intentLabel, wsId, leadCode);
     reply = isUr
       ? `Samajh gaya (**${intentLabel}**)! Aap kis **area / society** mein property dekh rahe hain?`
       : `Got it (**${intentLabel}**)! Which **location or community** do you prefer?`;
@@ -1085,7 +1125,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
     logWebhook('realestate', 'realestate.step1_intent_captured', 'inbound', { lead_code: leadCode, intent: intentLabel });
   } else if (!lead.location_answer) {
     const locLabel = buttonId.startsWith('re_loc:') ? (buttonId === 're_loc:custom' ? mkt.re_locations[0] : buttonId.slice('re_loc:'.length)) : displayText;
-    db.prepare('UPDATE realestate_leads SET location_answer = ? WHERE lead_code = ?').run(locLabel, leadCode);
+    db.prepare('UPDATE realestate_leads SET location_answer = ? WHERE workspace_id = ? AND lead_code = ?').run(locLabel, wsId, leadCode);
     reply = isUr
       ? `**${locLabel}** behtareen choice hai! Aap ka approximate **budget range** kya hai?`
       : `**${locLabel}** is a strong area! What is your approximate **budget range**?`;
@@ -1148,14 +1188,22 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
         : `Thanks for inquiring, ${lead.lead_name}! Score: **${score}/100**. Our active listings in **${lead.location_answer}** start above your target budget, so we've sent our installment starter guide without booking an advisor call.`;
     }
 
-    db.prepare('UPDATE realestate_leads SET budget_answer = ?, property_code = ?, score = ?, tier = ?, status = ? WHERE lead_code = ?').run(
+    db.prepare('UPDATE realestate_leads SET budget_answer = ?, property_code = ?, score = ?, tier = ?, status = ? WHERE workspace_id = ? AND lead_code = ?').run(
       budgetLabel,
       matchedProp?.prop_code || lead.property_code,
       score,
       tier,
       status,
+      wsId,
       leadCode
     );
+    if (tier === 'Hot') {
+      await syncRowToGoogleSheet({
+        niche: 'realestate',
+        record_type: 'hot_property_buyer',
+        row: { lead_code: leadCode, lead_name: lead.lead_name, location: lead.location_answer, budget: budgetLabel, score },
+      });
+    }
     logWebhook('realestate', 'realestate.lead.scored', 'outbound', {
       lead_code: leadCode,
       score,
@@ -1204,12 +1252,13 @@ function filterOpenSlots(allSlots, takenValues) {
 
 export async function handleRestaurantMessage(orderCode, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mode = getSetting('market_mode', 'pk');
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
 
-  const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(orderCode));
+  const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE workspace_id = ? AND order_code = ?').get(wsId, orderCode));
   if (!order) return { error: 'Restaurant order thread not found' };
 
   const displayText = text.trim() || buttonId;
@@ -1226,7 +1275,7 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
   let meta = {};
 
   if (containsAny(displayText, ['human', 'manager', 'staff', 'complain', 'baat']) && !buttonId) {
-    db.prepare("UPDATE restaurant_orders SET bot_paused = 1, status = 'Human Handoff' WHERE order_code = ?").run(orderCode);
+    db.prepare("UPDATE restaurant_orders SET bot_paused = 1, status = 'Human Handoff' WHERE workspace_id = ? AND order_code = ?").run(wsId, orderCode);
     reply = isUr
       ? `Maine automated bot pause kar diya hai. **${mkt.rest_name}** ke shift manager **#${orderCode}** par abhi aap se rabta kar rahe hain.`
       : `I've paused automation and alerted the shift manager at **${mkt.rest_name}** to handle **#${orderCode}** directly.`;
@@ -1242,9 +1291,10 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
     const itemCode = buttonId.slice('food_add:'.length);
     const item = menu.find((m) => m.item_code === itemCode) || menu[0];
     const price = mode === 'pk' ? item.price_pk : item.price_intl;
-    db.prepare("UPDATE restaurant_orders SET items_summary = ?, amount = ?, status = 'Choosing Delivery' WHERE order_code = ?").run(
+    db.prepare("UPDATE restaurant_orders SET items_summary = ?, amount = ?, status = 'Choosing Delivery' WHERE workspace_id = ? AND order_code = ?").run(
       item.name,
       price,
+      wsId,
       orderCode
     );
     reply = isUr
@@ -1258,7 +1308,7 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
   } else if (buttonId.startsWith('food_type:')) {
     const orderType = buttonId.slice('food_type:'.length);
     const eta = orderType === 'Pickup' ? '20 mins' : mkt.rest_delivery_eta;
-    db.prepare('UPDATE restaurant_orders SET order_type = ?, prep_eta = ? WHERE order_code = ?').run(orderType, eta, orderCode);
+    db.prepare('UPDATE restaurant_orders SET order_type = ?, prep_eta = ? WHERE workspace_id = ? AND order_code = ?').run(orderType, eta, wsId, orderCode);
     reply = isUr
       ? `Great (**${orderType}** — ${eta})! Payment kaise kareinge?`
       : `Great (**${orderType}** — ${eta})! How would you like to pay?`;
@@ -1268,8 +1318,8 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
     ];
   } else if (buttonId.startsWith('food_pay:')) {
     const payMethod = buttonId.slice('food_pay:'.length);
-    db.prepare("UPDATE restaurant_orders SET payment_method = ?, status = 'Preparing' WHERE order_code = ?").run(payMethod, orderCode);
-    const fresh = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(orderCode));
+    db.prepare("UPDATE restaurant_orders SET payment_method = ?, status = 'Preparing' WHERE workspace_id = ? AND order_code = ?").run(payMethod, wsId, orderCode);
+    const fresh = plain(db.prepare('SELECT * FROM restaurant_orders WHERE workspace_id = ? AND order_code = ?').get(wsId, orderCode));
     reply = isUr
       ? `Order **#${orderCode}** kitchen mein bhej diya gaya hai (${payMethod})! Zero aggregator commission — seedha fresh tayyari shuru.`
       : `Order **#${orderCode}** sent straight to the kitchen (${payMethod})! Fresh preparation has started.`;
@@ -1349,30 +1399,32 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
 export function salonAvailableSlots(date) {
   const allSlots = ['11:00 AM', '12:00 PM', '02:00 PM', '03:30 PM', '05:00 PM', '07:00 PM'];
   const taken = getDb()
-    .prepare("SELECT appt_time FROM salon_bookings WHERE appt_date = ? AND status NOT IN ('Cancelled', 'Rescheduled')")
-    .all(date)
+    .prepare("SELECT appt_time FROM salon_bookings WHERE workspace_id = ? AND appt_date = ? AND status NOT IN ('Cancelled', 'Rescheduled')")
+    .all(currentWorkspaceId(), date)
     .map((r) => r.appt_time);
   return filterOpenSlots(allSlots, taken);
 }
 
 export async function handleSalonMessage(threadId, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mode = getSetting('market_mode', 'pk');
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
-  let thread = plain(db.prepare('SELECT * FROM salon_threads WHERE thread_id = ?').get(threadId));
+  let thread = plain(db.prepare('SELECT * FROM salon_threads WHERE workspace_id = ? AND thread_id = ?').get(wsId, threadId));
   if (!thread) {
-    db.prepare('INSERT INTO salon_threads (thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    db.prepare('INSERT INTO salon_threads (workspace_id, thread_id, client_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      wsId,
       threadId,
       'Walk-In Client',
       mkt.phone_placeholder,
       'idle',
       nowStamp()
     );
-    thread = plain(db.prepare('SELECT * FROM salon_threads WHERE thread_id = ?').get(threadId));
+    thread = plain(db.prepare('SELECT * FROM salon_threads WHERE workspace_id = ? AND thread_id = ?').get(wsId, threadId));
   }
 
   const displayText = text.trim() || buttonId;
@@ -1389,7 +1441,7 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
   let meta = {};
 
   if (containsAny(displayText, ['human', 'staff', 'stylist', 'reception', 'baat', 'manager']) && !buttonId) {
-    db.prepare('UPDATE salon_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+    db.prepare('UPDATE salon_threads SET bot_paused = 1, updated_at = ? WHERE workspace_id = ? AND thread_id = ?').run(nowStamp(), wsId, threadId);
     reply = isUr
       ? `Maine automated assistant pause kar diya hai. **${mkt.salon_name}** ki front desk coordinator abhi aap ko reply kareingi.`
       : `I've paused automation and notified the front desk at **${mkt.salon_name}** to assist you directly.`;
@@ -1403,19 +1455,20 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
     });
   } else if (buttonId.startsWith('salon_confirm:')) {
     const code = buttonId.slice('salon_confirm:'.length);
-    db.prepare("UPDATE salon_bookings SET status = 'Confirmed (Reminder)' WHERE booking_code = ?").run(code);
+    db.prepare("UPDATE salon_bookings SET status = 'Confirmed (Reminder)' WHERE workspace_id = ? AND booking_code = ?").run(wsId, code);
     reply = isUr
       ? `Shukriya! Aap ki salon appointment **#${code}** confirm ho gayi hai. Hum aap ka intezar kareinge!`
       : `Confirmed! We look forward to welcoming you for appointment **#${code}** at ${mkt.salon_name}.`;
     logWebhook('salon', 'salon.booking.confirmed', 'outbound', { booking_code: code });
   } else if (buttonId.startsWith('salon_resched:')) {
     const code = buttonId.slice('salon_resched:'.length);
-    const oldBooking = plain(db.prepare('SELECT * FROM salon_bookings WHERE booking_code = ?').get(code));
-    db.prepare("UPDATE salon_bookings SET status = 'Rescheduled' WHERE booking_code = ?").run(code);
+    const oldBooking = plain(db.prepare('SELECT * FROM salon_bookings WHERE workspace_id = ? AND booking_code = ?').get(wsId, code));
+    db.prepare("UPDATE salon_bookings SET status = 'Rescheduled' WHERE workspace_id = ? AND booking_code = ?").run(wsId, code);
     if (oldBooking) {
-      db.prepare("UPDATE salon_threads SET pending_service = ?, state = 'pick_slot', updated_at = ? WHERE thread_id = ?").run(
+      db.prepare("UPDATE salon_threads SET pending_service = ?, state = 'pick_slot', updated_at = ? WHERE workspace_id = ? AND thread_id = ?").run(
         oldBooking.service_name,
         nowStamp(),
+        wsId,
         threadId
       );
     }
@@ -1429,9 +1482,10 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
     const svcId = Number(buttonId.slice('salon_svc:'.length));
     const svc = services.find((s) => Number(s.id) === svcId) || services[0];
     const slots = salonAvailableSlots(tomorrow);
-    db.prepare("UPDATE salon_threads SET pending_service = ?, state = 'pick_slot', updated_at = ? WHERE thread_id = ?").run(
+    db.prepare("UPDATE salon_threads SET pending_service = ?, state = 'pick_slot', updated_at = ? WHERE workspace_id = ? AND thread_id = ?").run(
       svc.name,
       nowStamp(),
+      wsId,
       threadId
     );
     const price = mode === 'pk' ? svc.price_pk : svc.price_intl;
@@ -1447,9 +1501,17 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
     const bookingCode = `SAL-${randomInt(410, 999)}`;
 
     db.prepare(
-      'INSERT INTO salon_bookings (booking_code, client_name, phone, service_name, stylist, appt_date, appt_time, amount, currency, status, reminder_sent, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-    ).run(bookingCode, thread.client_name, thread.phone, svc.name, svc.stylist, date, time, price, mkt.currency, 'Booked', 'WhatsApp Booking Bot', nowStamp());
-    db.prepare("UPDATE salon_threads SET state = 'idle', pending_service = '', updated_at = ? WHERE thread_id = ?").run(nowStamp(), threadId);
+      'INSERT INTO salon_bookings (workspace_id, booking_code, client_name, phone, service_name, stylist, appt_date, appt_time, amount, currency, status, reminder_sent, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+    ).run(wsId, bookingCode, thread.client_name, thread.phone, svc.name, svc.stylist, date, time, price, mkt.currency, 'Booked', 'WhatsApp Booking Bot', nowStamp());
+    db.prepare("UPDATE salon_threads SET state = 'idle', pending_service = '', updated_at = ? WHERE workspace_id = ? AND thread_id = ?").run(nowStamp(), wsId, threadId);
+    await createGoogleCalendarEvent({
+      niche: 'salon',
+      title: `${svc.name} (${svc.stylist})`,
+      date,
+      time,
+      customer_name: thread.client_name,
+      duration_mins: svc.duration_mins,
+    });
 
     reply = isUr
       ? `Salon appointment **#${bookingCode} BOOK** ho gayi hai! 24 ghante pehle automatic reminder aa jayega.`
@@ -1523,21 +1585,22 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
 export function schoolAvailableSlots(date) {
   const allSlots = ['09:30 AM', '10:30 AM', '12:00 PM', '02:00 PM'];
   const taken = getDb()
-    .prepare("SELECT tour_time FROM school_inquiries WHERE tour_date = ? AND status = 'Tour Booked'")
-    .all(date)
+    .prepare("SELECT tour_time FROM school_inquiries WHERE workspace_id = ? AND tour_date = ? AND status = 'Tour Booked'")
+    .all(currentWorkspaceId(), date)
     .map((r) => r.tour_time);
   return filterOpenSlots(allSlots, taken);
 }
 
 export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '') {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mode = getSetting('market_mode', 'pk');
   const langMode = getSetting('lang_mode', 'en');
   const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
-  const inq = plain(db.prepare('SELECT * FROM school_inquiries WHERE inquiry_code = ?').get(inquiryCode));
+  const inq = plain(db.prepare('SELECT * FROM school_inquiries WHERE workspace_id = ? AND inquiry_code = ?').get(wsId, inquiryCode));
   if (!inq) return { error: 'School inquiry thread not found' };
 
   const displayText = text.trim() || buttonId;
@@ -1554,7 +1617,7 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
   let meta = {};
 
   if (containsAny(displayText, ['principal', 'counselor', 'human', 'staff', 'call', 'baat']) && !buttonId) {
-    db.prepare("UPDATE school_inquiries SET bot_paused = 1, status = 'Human Handoff' WHERE inquiry_code = ?").run(inquiryCode);
+    db.prepare("UPDATE school_inquiries SET bot_paused = 1, status = 'Human Handoff' WHERE workspace_id = ? AND inquiry_code = ?").run(wsId, inquiryCode);
     reply = isUr
       ? `Maine automated assistant pause kar diya hai. **${mkt.school_name}** ki Admissions Coordinator abhi aap ko call/WhatsApp kar rahi hain.`
       : `I've paused automation and routed **#${inquiryCode}** to our Admissions Coordinator at **${mkt.school_name}** to call you shortly.`;
@@ -1573,8 +1636,16 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
     const nextScore = Math.max(Number(inq.score || 0), 92);
 
     db.prepare(
-      "UPDATE school_inquiries SET tour_date = ?, tour_time = ?, grade_level = ?, score = ?, tier = 'Hot', status = 'Tour Booked' WHERE inquiry_code = ?"
-    ).run(date, time, prog.grade_level, nextScore, inquiryCode);
+      "UPDATE school_inquiries SET tour_date = ?, tour_time = ?, grade_level = ?, score = ?, tier = 'Hot', status = 'Tour Booked' WHERE workspace_id = ? AND inquiry_code = ?"
+    ).run(date, time, prog.grade_level, nextScore, wsId, inquiryCode);
+    await createGoogleCalendarEvent({
+      niche: 'school',
+      title: `Campus Tour: ${inq.student_name} (${prog.grade_level})`,
+      date,
+      time,
+      customer_name: inq.parent_name,
+      duration_mins: 45,
+    });
 
     reply = isUr
       ? `Campus Tour & Assessment **BOOK** ho gaya hai! Please student ka birth certificate / last report card saath le aayein.`
@@ -1621,8 +1692,9 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
     if (matched) {
       const mFee = formatMoney(mode === 'pk' ? matched.monthly_fee_pk : matched.monthly_fee_intl, mkt.currency);
       const aFee = formatMoney(mode === 'pk' ? matched.admission_fee_pk : matched.admission_fee_intl, mkt.currency);
-      db.prepare("UPDATE school_inquiries SET grade_level = CASE WHEN grade_level = '' THEN ? ELSE grade_level END WHERE inquiry_code = ?").run(
+      db.prepare("UPDATE school_inquiries SET grade_level = CASE WHEN grade_level = '' THEN ? ELSE grade_level END WHERE workspace_id = ? AND inquiry_code = ?").run(
         matched.grade_level,
+        wsId,
         inquiryCode
       );
       reply = isUr
@@ -1657,7 +1729,7 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
     const mFee = formatMoney(mode === 'pk' ? prog.monthly_fee_pk : prog.monthly_fee_intl, mkt.currency);
     const aFee = formatMoney(mode === 'pk' ? prog.admission_fee_pk : prog.admission_fee_intl, mkt.currency);
 
-    db.prepare('UPDATE school_inquiries SET grade_level = ? WHERE inquiry_code = ?').run(prog.grade_level, inquiryCode);
+    db.prepare('UPDATE school_inquiries SET grade_level = ? WHERE workspace_id = ? AND inquiry_code = ?').run(prog.grade_level, wsId, inquiryCode);
     reply = isUr
       ? `**${prog.grade_level}** (${prog.age_range}) — Monthly Fee: **${mFee}**, Admission: **${aFee}** (${prog.seats_left} seats baaqi hain).\n\nKya aap ko **School Van Transport** ki zaroorat hogi?`
       : `**${prog.grade_level}** (${prog.age_range}) — Monthly Fee: **${mFee}**, Admission: **${aFee}** (${prog.seats_left} seats open).\n\nWill your child need **School Van Transport**?`;
@@ -1670,9 +1742,10 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
     const transport = buttonId.startsWith('school_transport:') ? buttonId.slice('school_transport:'.length) : displayText;
     const score = 84;
     const slots = schoolAvailableSlots(tomorrow);
-    db.prepare("UPDATE school_inquiries SET transport_needed = ?, score = ?, tier = 'Hot', status = 'Application Started' WHERE inquiry_code = ?").run(
+    db.prepare("UPDATE school_inquiries SET transport_needed = ?, score = ?, tier = 'Hot', status = 'Application Started' WHERE workspace_id = ? AND inquiry_code = ?").run(
       transport,
       score,
+      wsId,
       inquiryCode
     );
     reply = isUr
@@ -1731,14 +1804,15 @@ const FOLLOWUP_STAGES = [
 
 export function dispatchFollowupStep(seqCode) {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const langMode = getSetting('lang_mode', 'en');
-  const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE seq_code = ?').get(seqCode));
+  const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE workspace_id = ? AND seq_code = ?').get(wsId, seqCode));
   if (!seq) return { error: 'Follow-up sequence not found' };
   if (seq.status !== 'Active') return { error: `Sequence is ${seq.status}` };
 
   const stepIdx = Number(seq.current_step || 0);
   if (stepIdx >= FOLLOWUP_STAGES.length) {
-    db.prepare("UPDATE followup_sequences SET status = 'Completed', updated_at = ? WHERE seq_code = ?").run(nowStamp(), seqCode);
+    db.prepare("UPDATE followup_sequences SET status = 'Completed', updated_at = ? WHERE workspace_id = ? AND seq_code = ?").run(nowStamp(), wsId, seqCode);
     return { status: 'already_completed' };
   }
 
@@ -1760,11 +1834,12 @@ export function dispatchFollowupStep(seqCode) {
 
   const nextStep = stepIdx + 1;
   const nextStatus = nextStep >= FOLLOWUP_STAGES.length ? 'Completed' : 'Active';
-  db.prepare('UPDATE followup_sequences SET current_step = ?, status = ?, history_json = ?, updated_at = ? WHERE seq_code = ?').run(
+  db.prepare('UPDATE followup_sequences SET current_step = ?, status = ?, history_json = ?, updated_at = ? WHERE workspace_id = ? AND seq_code = ?').run(
     nextStep,
     nextStatus,
     JSON.stringify(history),
     stamp,
+    wsId,
     seqCode
   );
 
@@ -1867,7 +1942,7 @@ export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
 
     // Voice note has clear speech transcript -> handle guardrail or acknowledge & guide
     if (niche === 'clinic' && containsAny(transcript, ['pain', 'dard', 'bleed', 'fever', 'swelling', 'medicine'])) {
-      db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+      db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE workspace_id = ? AND thread_id = ?').run(nowStamp(), currentWorkspaceId(), threadId);
       reply = pick(
         `I transcribed your **${duration} voice note** (*"${transcript}"*). Because you mentioned clinical symptoms, I've paused automated booking and escalated this immediately to our doctor's reception desk at **${mkt.clinic_name}**.`,
         `Aap ka **${duration} voice note** (*"${transcript}"*) sun liya hai. Kyunki is mein pain/symptoms ka zikar hai, maine AI pause kar ke reception & doctor desk ko alert bhej diya hai.`,
@@ -1908,7 +1983,7 @@ export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
   const combined = `${label} ${transcript}`.toLowerCase();
   if (containsAny(combined, ['prescription', 'dawai', 'medicine', 'x-ray', 'xray', 'lab report', 'injury', 'rash', 'wound'])) {
     if (niche === 'clinic') {
-      db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+      db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE workspace_id = ? AND thread_id = ?').run(nowStamp(), currentWorkspaceId(), threadId);
     }
     status = 'guardrail_handoff';
     reply = pick(

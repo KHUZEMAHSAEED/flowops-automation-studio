@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getAllSettings, getDb, getSecretSetting, logConnectorEvent, logWebhook, plainAll } from './db.js';
+import { currentWorkspaceId, getAllSettings, getDb, getSecretSetting, logConnectorEvent, logWebhook, plainAll } from './db.js';
 
 /**
  * Verify Meta X-Hub-Signature-256 HMAC header when app secret is configured.
@@ -141,13 +141,13 @@ export async function dispatchAlert({ event_type, niche, title, message, metadat
 }
 
 const EXPORT_QUERIES = {
-  cod_orders: 'SELECT order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, rto_saved, created_at FROM cod_orders ORDER BY id DESC',
-  clinic_appointments: 'SELECT booking_code, patient_name, phone, service_name, doctor, appt_date, appt_time, fee, currency, status, reminder_sent, source, created_at FROM clinic_appointments ORDER BY id DESC',
-  agency_leads: 'SELECT l.lead_code, c.name AS client_name, l.lead_name, l.phone, l.source, l.need_answer, l.budget_answer, l.timeline_answer, l.score, l.tier, l.status, l.response_seconds, l.created_at FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id ORDER BY l.id DESC',
-  realestate_leads: 'SELECT lead_code, lead_name, phone, source, property_code, intent_answer, location_answer, budget_answer, viewing_date, viewing_time, score, tier, status, created_at FROM realestate_leads ORDER BY id DESC',
-  restaurant_orders: 'SELECT order_code, customer_name, phone, order_type, items_summary, address, amount, currency, payment_method, prep_eta, status, created_at FROM restaurant_orders ORDER BY id DESC',
-  salon_bookings: 'SELECT booking_code, client_name, phone, service_name, stylist, appt_date, appt_time, amount, currency, status, reminder_sent, source, created_at FROM salon_bookings ORDER BY id DESC',
-  school_inquiries: 'SELECT inquiry_code, parent_name, student_name, phone, source, grade_level, preferred_campus, transport_needed, tour_date, tour_time, score, tier, status, created_at FROM school_inquiries ORDER BY id DESC',
+  cod_orders: 'SELECT order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, rto_saved, created_at FROM cod_orders WHERE workspace_id = ? ORDER BY id DESC',
+  clinic_appointments: 'SELECT booking_code, patient_name, phone, service_name, doctor, appt_date, appt_time, fee, currency, status, reminder_sent, source, created_at FROM clinic_appointments WHERE workspace_id = ? ORDER BY id DESC',
+  agency_leads: 'SELECT l.lead_code, c.name AS client_name, l.lead_name, l.phone, l.source, l.need_answer, l.budget_answer, l.timeline_answer, l.score, l.tier, l.status, l.response_seconds, l.created_at FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id WHERE l.workspace_id = ? ORDER BY l.id DESC',
+  realestate_leads: 'SELECT lead_code, lead_name, phone, source, property_code, intent_answer, location_answer, budget_answer, viewing_date, viewing_time, score, tier, status, created_at FROM realestate_leads WHERE workspace_id = ? ORDER BY id DESC',
+  restaurant_orders: 'SELECT order_code, customer_name, phone, order_type, items_summary, address, amount, currency, payment_method, prep_eta, status, created_at FROM restaurant_orders WHERE workspace_id = ? ORDER BY id DESC',
+  salon_bookings: 'SELECT booking_code, client_name, phone, service_name, stylist, appt_date, appt_time, amount, currency, status, reminder_sent, source, created_at FROM salon_bookings WHERE workspace_id = ? ORDER BY id DESC',
+  school_inquiries: 'SELECT inquiry_code, parent_name, student_name, phone, source, grade_level, preferred_campus, transport_needed, tour_date, tour_time, score, tier, status, created_at FROM school_inquiries WHERE workspace_id = ? ORDER BY id DESC',
 };
 
 export function getExportableDatasets() {
@@ -165,7 +165,7 @@ function escapeCsvCell(val) {
 export function exportDatasetCsv(dataset) {
   const sql = EXPORT_QUERIES[dataset];
   if (!sql) return null;
-  const rows = plainAll(getDb().prepare(sql).all());
+  const rows = plainAll(getDb().prepare(sql).all(currentWorkspaceId()));
   if (rows.length === 0) {
     return '';
   }

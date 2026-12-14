@@ -19,6 +19,7 @@ export default function WorkspacesPage({ refreshKey, onNavigate, onWorkspaceChan
   const [wsMarket, setWsMarket] = useState('pk');
   const [wsLang, setWsLang] = useState('en');
   const [wsPrivate, setWsPrivate] = useState(false);
+  const [starterSeed, setStarterSeed] = useState(false);
 
   async function loadWorkspaces() {
     const token = getAuthToken();
@@ -58,6 +59,7 @@ export default function WorkspacesPage({ refreshKey, onNavigate, onWorkspaceChan
         workspace_name: regWsName || `${fullName || 'New'} Workspace`,
         market_mode: wsMarket,
         lang_mode: wsLang,
+        starter_seed: starterSeed,
       });
       setAuthToken(res.token);
       setUser(res.user);
@@ -89,6 +91,7 @@ export default function WorkspacesPage({ refreshKey, onNavigate, onWorkspaceChan
       market_mode: wsMarket,
       lang_mode: wsLang,
       is_private: wsPrivate,
+      starter_seed: starterSeed,
     });
     setWsName('');
     setWsAgency('');
@@ -241,9 +244,13 @@ export default function WorkspacesPage({ refreshKey, onNavigate, onWorkspaceChan
                   </select>
                 </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.84rem', marginBottom: '0.75rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.84rem', marginBottom: '0.5rem' }}>
                 <input type="checkbox" checked={wsPrivate} onChange={(e) => setWsPrivate(e.target.checked)} disabled={!user} />
                 <span>Private workspace (visible only while signed in)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.84rem', marginBottom: '0.75rem' }}>
+                <input type="checkbox" checked={starterSeed} onChange={(e) => setStarterSeed(e.target.checked)} />
+                <span>Seed starter sample data (unchecked = clean isolated blank workspace)</span>
               </label>
               <button type="submit" className="btn btn-primary btn-sm">
                 Create Workspace

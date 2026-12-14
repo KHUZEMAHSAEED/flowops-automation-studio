@@ -1,4 +1,4 @@
-import { addMessage, effectiveMarketConfig, formatMoney, getDb, getSetting, logConnectorEvent, logWebhook, nowStamp, plain, plainAll } from './db.js';
+import { addMessage, currentWorkspaceId, effectiveMarketConfig, formatMoney, getDb, getSetting, logConnectorEvent, logWebhook, nowStamp, plain, plainAll } from './db.js';
 
 function normalizePhoneKey(phone) {
   const digits = String(phone || '').replace(/\D+/g, '');
@@ -7,8 +7,9 @@ function normalizePhoneKey(phone) {
 
 export function evaluateCodOrderRisk({ phone = '', customer_name = '', city = '', amount = 0, currency = 'PKR' }) {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const norm = normalizePhoneKey(phone);
-  const profiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles').all());
+  const profiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles WHERE workspace_id = ?').all(wsId));
   const match = profiles.find((p) => normalizePhoneKey(p.phone) === norm || p.phone === phone);
 
   let score = 20;
@@ -58,7 +59,8 @@ export function evaluateCodOrderRisk({ phone = '', customer_name = '', city = ''
 export function recordBuyerRiskOutcome(phone, customer_name = 'Customer', outcome = 'rto', reason = '') {
   if (!phone) return null;
   const db = getDb();
-  const profiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles').all());
+  const wsId = currentWorkspaceId();
+  const profiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles WHERE workspace_id = ?').all(wsId));
   const norm = normalizePhoneKey(phone);
   const existing = profiles.find((p) => normalizePhoneKey(p.phone) === norm || p.phone === phone);
 
@@ -77,12 +79,12 @@ export function recordBuyerRiskOutcome(phone, customer_name = 'Customer', outcom
   const stamp = nowStamp();
   if (existing) {
     db.prepare(
-      'UPDATE buyer_risk_profiles SET customer_name = ?, delivered_count = ?, rto_refused_count = ?, risk_score = ?, risk_tier = ?, last_reason = ?, updated_at = ? WHERE id = ?'
-    ).run(customer_name || existing.customer_name, deliv, rto, evalRes.score, evalRes.tier, reason || existing.last_reason, stamp, existing.id);
+      'UPDATE buyer_risk_profiles SET customer_name = ?, delivered_count = ?, rto_refused_count = ?, risk_score = ?, risk_tier = ?, last_reason = ?, updated_at = ? WHERE id = ? AND workspace_id = ?'
+    ).run(customer_name || existing.customer_name, deliv, rto, evalRes.score, evalRes.tier, reason || existing.last_reason, stamp, existing.id, wsId);
   } else {
     db.prepare(
-      'INSERT INTO buyer_risk_profiles (phone, customer_name, delivered_count, rto_refused_count, risk_score, risk_tier, last_reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(phone, customer_name, deliv, rto, evalRes.score, evalRes.tier, reason || (outcome === 'rto' ? 'COD cancellation logged' : 'Trusted buyer'), stamp);
+      'INSERT INTO buyer_risk_profiles (workspace_id, phone, customer_name, delivered_count, rto_refused_count, risk_score, risk_tier, last_reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(wsId, phone, customer_name, deliv, rto, evalRes.score, evalRes.tier, reason || (outcome === 'rto' ? 'COD cancellation logged' : 'Trusted buyer'), stamp);
   }
   return evalRes;
 }
@@ -100,6 +102,7 @@ export function createPaymentLink({
   send_to_chat = true,
 }) {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mkt = effectiveMarketConfig();
   const langMode = getSetting('lang_mode', 'en');
   const cur = currency || mkt.currency;
@@ -111,8 +114,8 @@ export function createPaymentLink({
   const stamp = nowStamp();
 
   db.prepare(
-    'INSERT INTO payment_links (link_code, niche, thread_id, customer_name, phone, title, total_amount, deposit_amount, currency, gateway, pay_url, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(linkCode, niche, thread_id, customer_name, phone, title, total, deposit, cur, gw, payUrl, 'Pending', '', stamp);
+    'INSERT INTO payment_links (workspace_id, link_code, niche, thread_id, customer_name, phone, title, total_amount, deposit_amount, currency, gateway, pay_url, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(wsId, linkCode, niche, thread_id, customer_name, phone, title, total, deposit, cur, gw, payUrl, 'Pending', '', stamp);
 
   logWebhook(niche, 'payment.link_created', 'outbound', {
     link_code: linkCode,
@@ -160,28 +163,29 @@ export function createPaymentLink({
     );
   }
 
-  return plain(db.prepare('SELECT * FROM payment_links WHERE link_code = ?').get(linkCode));
+  return plain(db.prepare('SELECT * FROM payment_links WHERE workspace_id = ? AND link_code = ?').get(wsId, linkCode));
 }
 
 export function markPaymentLinkPaid(linkCode, source = 'gateway.webhook') {
   const db = getDb();
-  const link = plain(db.prepare('SELECT * FROM payment_links WHERE link_code = ?').get(linkCode));
+  const wsId = currentWorkspaceId();
+  const link = plain(db.prepare('SELECT * FROM payment_links WHERE workspace_id = ? AND link_code = ?').get(wsId, linkCode));
   if (!link) return { error: 'Payment link not found' };
   if (link.status === 'Paid') return { ok: true, link, already_paid: true };
 
   const stamp = nowStamp();
-  db.prepare("UPDATE payment_links SET status = 'Paid', paid_at = ? WHERE link_code = ?").run(stamp, linkCode);
+  db.prepare("UPDATE payment_links SET status = 'Paid', paid_at = ? WHERE workspace_id = ? AND link_code = ?").run(stamp, wsId, linkCode);
 
   if (link.niche === 'cod' && link.thread_id) {
     db.prepare(
-      "UPDATE cod_orders SET status = 'COD-Confirmed' WHERE order_code = ? AND status IN ('Pending Confirmation', 'Awaiting Deposit', 'Abandoned Cart')"
-    ).run(link.thread_id);
+      "UPDATE cod_orders SET status = 'COD-Confirmed' WHERE workspace_id = ? AND order_code = ? AND status IN ('Pending Confirmation', 'Awaiting Deposit', 'Abandoned Cart')"
+    ).run(wsId, link.thread_id);
   }
   if (link.phone) {
     recordBuyerRiskOutcome(link.phone, link.customer_name, 'delivered', `Verified advance deposit via ${link.gateway}`);
   }
 
-  const updated = plain(db.prepare('SELECT * FROM payment_links WHERE link_code = ?').get(linkCode));
+  const updated = plain(db.prepare('SELECT * FROM payment_links WHERE workspace_id = ? AND link_code = ?').get(wsId, linkCode));
   const amountFormatted = formatMoney(link.deposit_amount, link.currency);
   const langMode = getSetting('lang_mode', 'en');
 

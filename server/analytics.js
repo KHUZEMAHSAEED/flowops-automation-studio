@@ -1,25 +1,26 @@
-import { effectiveMarketConfig, getDb, getSetting, plainAll } from './db.js';
+import { currentWorkspaceId, effectiveMarketConfig, getDb, getSetting, plainAll } from './db.js';
 
 /**
- * Compute live KPIs and chart data across all 7 niches from SQLite tables.
+ * Compute live KPIs and chart data across all 7 niches from SQLite tables (scoped to active workspace).
  */
 export function computeAnalyticsOverview() {
   const db = getDb();
+  const wsId = currentWorkspaceId();
   const mkt = effectiveMarketConfig();
   const cur = mkt.currency;
 
-  const codOrders = plainAll(db.prepare('SELECT * FROM cod_orders').all());
-  const clinicAppts = plainAll(db.prepare('SELECT * FROM clinic_appointments').all());
-  const agencyLeads = plainAll(db.prepare('SELECT * FROM agency_leads').all());
-  const reLeads = plainAll(db.prepare('SELECT * FROM realestate_leads').all());
+  const codOrders = plainAll(db.prepare('SELECT * FROM cod_orders WHERE workspace_id = ?').all(wsId));
+  const clinicAppts = plainAll(db.prepare('SELECT * FROM clinic_appointments WHERE workspace_id = ?').all(wsId));
+  const agencyLeads = plainAll(db.prepare('SELECT * FROM agency_leads WHERE workspace_id = ?').all(wsId));
+  const reLeads = plainAll(db.prepare('SELECT * FROM realestate_leads WHERE workspace_id = ?').all(wsId));
   const reProps = plainAll(db.prepare('SELECT * FROM realestate_properties').all());
-  const restOrders = plainAll(db.prepare('SELECT * FROM restaurant_orders').all());
-  const salonBookings = plainAll(db.prepare('SELECT * FROM salon_bookings').all());
-  const schoolInqs = plainAll(db.prepare('SELECT * FROM school_inquiries').all());
-  const broadcasts = plainAll(db.prepare('SELECT * FROM broadcast_campaigns').all());
-  const followups = plainAll(db.prepare('SELECT * FROM followup_sequences').all());
-  const logs = plainAll(db.prepare('SELECT direction, niche, event_type FROM webhook_logs').all());
-  const connectorEvents = plainAll(db.prepare('SELECT connector_type, status FROM connector_events').all());
+  const restOrders = plainAll(db.prepare('SELECT * FROM restaurant_orders WHERE workspace_id = ?').all(wsId));
+  const salonBookings = plainAll(db.prepare('SELECT * FROM salon_bookings WHERE workspace_id = ?').all(wsId));
+  const schoolInqs = plainAll(db.prepare('SELECT * FROM school_inquiries WHERE workspace_id = ?').all(wsId));
+  const broadcasts = plainAll(db.prepare('SELECT * FROM broadcast_campaigns WHERE workspace_id = ?').all(wsId));
+  const followups = plainAll(db.prepare('SELECT * FROM followup_sequences WHERE workspace_id = ?').all(wsId));
+  const logs = plainAll(db.prepare('SELECT direction, niche, event_type FROM webhook_logs WHERE workspace_id = ?').all(wsId));
+  const connectorEvents = plainAll(db.prepare('SELECT connector_type, status FROM connector_events WHERE workspace_id = ?').all(wsId));
 
   // 1. Average Speed-to-Lead
   const speedRows = agencyLeads.map((l) => Number(l.response_seconds || 0)).filter((n) => n > 0);
