@@ -1,0 +1,776 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import {
+  APP_ROOT,
+  addMessage,
+  clearProspectOverrides,
+  effectiveMarketConfig,
+  formatMoney,
+  getAllSettings,
+  getDb,
+  getMessages,
+  getSetting,
+  getWebhookLogs,
+  logWebhook,
+  nowStamp,
+  plain,
+  plainAll,
+  seedDemoData,
+  setSetting,
+  tomorrowDate,
+} from './db.js';
+import {
+  clinicAvailableSlots,
+  handleAgencyMessage,
+  handleClinicMessage,
+  handleCodMessage,
+  handleRealEstateMessage,
+  realEstateAvailableSlots,
+} from './aiEngine.js';
+
+export function createApp() {
+  const app = express();
+  app.use(express.json());
+
+  const randomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+
+  // Global Hub & Settings
+  app.get('/api/hub', (req, res) => {
+    const db = getDb();
+    const settings = getAllSettings();
+    const mkt = effectiveMarketConfig();
+    res.json({
+      ok: true,
+      settings: {
+        agency_name: settings.agency_name,
+        market_mode: settings.market_mode,
+        lang_mode: settings.lang_mode || 'en',
+        ai_provider: settings.ai_provider,
+        ai_configured: Boolean(settings.ai_api_key),
+      },
+      market: mkt,
+      counts: {
+        cod_orders: db.prepare('SELECT COUNT(*) AS c FROM cod_orders').get().c,
+        clinic_appointments: db.prepare('SELECT COUNT(*) AS c FROM clinic_appointments').get().c,
+        agency_clients: db.prepare('SELECT COUNT(*) AS c FROM agency_clients').get().c,
+        agency_leads: db.prepare('SELECT COUNT(*) AS c FROM agency_leads').get().c,
+        realestate_leads: db.prepare('SELECT COUNT(*) AS c FROM realestate_leads').get().c,
+      },
+    });
+  });
+
+  app.post('/api/settings', (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const oldMarket = getSetting('market_mode', 'pk');
+    const newMarket = ['pk', 'intl'].includes(body.market_mode) ? body.market_mode : oldMarket;
+    setSetting('market_mode', newMarket);
+
+    if (['en', 'ur'].includes(body.lang_mode)) {
+      setSetting('lang_mode', body.lang_mode);
+    }
+    if (typeof body.agency_name === 'string' && body.agency_name.trim()) {
+      setSetting('agency_name', body.agency_name.trim());
+    }
+    if (['demo', 'gemini', 'openai'].includes(body.ai_provider)) {
+      setSetting('ai_provider', body.ai_provider);
+    }
+    if (typeof body.ai_api_key === 'string' && body.ai_api_key.trim() !== '__KEEP__') {
+      setSetting('ai_api_key', body.ai_api_key.trim());
+    }
+    if (oldMarket !== newMarket || body.reseed) {
+      seedDemoData(db, false, false);
+    }
+    res.json({ ok: true, market_mode: newMarket });
+  });
+
+  app.post('/api/market/toggle', (req, res) => {
+    const db = getDb();
+    const next = getSetting('market_mode', 'pk') === 'pk' ? 'intl' : 'pk';
+    setSetting('market_mode', next);
+    seedDemoData(db, false, true);
+    res.json({ ok: true, market_mode: next });
+  });
+
+  app.post('/api/lang/toggle', (req, res) => {
+    const next = getSetting('lang_mode', 'en') === 'en' ? 'ur' : 'en';
+    setSetting('lang_mode', next);
+    res.json({ ok: true, lang_mode: next });
+  });
+
+  app.get('/api/prospect', (req, res) => {
+    const db = getDb();
+    const settings = getAllSettings();
+    const mkt = effectiveMarketConfig();
+    const firstProduct = plain(db.prepare('SELECT * FROM cod_products ORDER BY id ASC LIMIT 1').get());
+    const firstService = plain(db.prepare('SELECT * FROM clinic_services ORDER BY id ASC LIMIT 1').get());
+    const firstProperty = plain(db.prepare('SELECT * FROM realestate_properties ORDER BY id ASC LIMIT 1').get());
+    res.json({
+      ok: true,
+      prospect: {
+        cod_store_name: mkt.cod_store_name,
+        cod_courier: mkt.cod_courier,
+        city: mkt.cod_cities[0] || '',
+        product_name: firstProduct?.name || '',
+        product_price: mkt.mode === 'pk' ? firstProduct?.price_pk || 2450 : firstProduct?.price_intl || 29,
+        clinic_name: mkt.clinic_name,
+        clinic_address: mkt.clinic_address,
+        clinic_hours: mkt.clinic_hours,
+        service_name: firstService?.name || '',
+        service_price: mkt.mode === 'pk' ? firstService?.price_pk || 18000 : firstService?.price_intl || 240,
+        re_agency_name: mkt.re_agency_name,
+        re_city: mkt.re_city,
+        re_property_title: firstProperty?.title || '',
+        re_property_price: mkt.mode === 'pk' ? firstProperty?.price_pk || 85000000 : firstProperty?.price_intl || 520000,
+      },
+      currency: mkt.currency,
+      is_rebranded: mkt.is_rebranded,
+      lang_mode: settings.lang_mode,
+    });
+  });
+
+  app.post('/api/prospect', (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    if (body.reset) {
+      clearProspectOverrides(db);
+      seedDemoData(db, false, true);
+      return res.json({ ok: true, reset: true });
+    }
+
+    const mode = getSetting('market_mode', 'pk');
+    const keys = {
+      prospect_cod_name: body.cod_store_name,
+      prospect_cod_courier: body.cod_courier,
+      prospect_city: body.city,
+      prospect_clinic_name: body.clinic_name,
+      prospect_clinic_address: body.clinic_address,
+      prospect_clinic_hours: body.clinic_hours,
+      prospect_re_name: body.re_agency_name,
+      prospect_re_city: body.re_city,
+    };
+    for (const [k, v] of Object.entries(keys)) {
+      if (typeof v === 'string') setSetting(k, v.trim());
+    }
+
+    const firstProd = plain(db.prepare('SELECT id FROM cod_products ORDER BY id ASC LIMIT 1').get());
+    if (firstProd && body.product_name) {
+      const priceCol = mode === 'pk' ? 'price_pk' : 'price_intl';
+      db.prepare(`UPDATE cod_products SET name = ?, ${priceCol} = ? WHERE id = ?`).run(
+        String(body.product_name).trim(),
+        Math.max(1, Number(body.product_price || 2450)),
+        firstProd.id
+      );
+    }
+
+    const firstSvc = plain(db.prepare('SELECT id FROM clinic_services ORDER BY id ASC LIMIT 1').get());
+    if (firstSvc && body.service_name) {
+      const feeCol = mode === 'pk' ? 'price_pk' : 'price_intl';
+      db.prepare(`UPDATE clinic_services SET name = ?, ${feeCol} = ? WHERE id = ?`).run(
+        String(body.service_name).trim(),
+        Math.max(1, Number(body.service_price || 18000)),
+        firstSvc.id
+      );
+    }
+
+    const firstProp = plain(db.prepare('SELECT id FROM realestate_properties ORDER BY id ASC LIMIT 1').get());
+    if (firstProp && body.re_property_title) {
+      const propCol = mode === 'pk' ? 'price_pk' : 'price_intl';
+      db.prepare(`UPDATE realestate_properties SET title = ?, ${propCol} = ? WHERE id = ?`).run(
+        String(body.re_property_title).trim(),
+        Math.max(1, Number(body.re_property_price || 85000000)),
+        firstProp.id
+      );
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.post('/api/reset', (req, res) => {
+    seedDemoData(getDb(), false, true);
+    res.json({ ok: true });
+  });
+
+  // ==================== NICHE 1: COD E-COMMERCE ====================
+  app.get('/api/cod/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const orders = plainAll(db.prepare('SELECT * FROM cod_orders ORDER BY id DESC').all());
+    const products = plainAll(db.prepare('SELECT * FROM cod_products ORDER BY id ASC').all());
+    const threadId = String(req.query.thread_id || orders[0]?.order_code || 'ORD-1042');
+    const messages = getMessages('cod', threadId);
+    const logs = getWebhookLogs('cod', 12);
+
+    let confirmed = 0;
+    let savedRto = 0;
+    let recovered = 0;
+    for (const o of orders) {
+      if (['COD-Confirmed', 'Dispatched'].includes(o.status)) confirmed++;
+      savedRto += Number(o.rto_saved || 0);
+      if (o.tracking_code === 'CART-DROP' && o.status === 'COD-Confirmed') recovered += Number(o.amount || 0);
+    }
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      products,
+      orders,
+      active_thread: threadId,
+      messages,
+      logs,
+      kpis: {
+        total_orders: orders.length,
+        confirmed_count: confirmed,
+        confirm_rate: orders.length > 0 ? Math.round((confirmed / orders.length) * 100) : 0,
+        rto_saved: savedRto,
+        recovered_value: recovered,
+      },
+    });
+  });
+
+  app.post('/api/cod/orders', (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const productId = Number(body.product_id || 1);
+    const qty = Math.max(1, Number(body.qty || 1));
+    const isAbandoned = Boolean(body.abandoned);
+    const customerName = String(body.customer_name || (mode === 'pk' ? 'Saad Ahmed' : 'Daniel Brooks')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const city = String(body.city || mkt.cod_cities[0]).trim();
+    const address = String(body.address || (mode === 'pk' ? 'House 14, Street 7, Gulberg II' : 'Apt 902, Downtown Boulevard')).trim();
+
+    const product = plain(db.prepare('SELECT * FROM cod_products WHERE id = ?').get(productId));
+    if (!product) return res.status(404).json({ ok: false, error: 'Product not found' });
+
+    const unitPrice = mode === 'pk' ? Number(product.price_pk) : Number(product.price_intl);
+    const total = unitPrice * qty;
+    const orderCode = `ORD-${randomInt(1050, 9999)}`;
+    const status = isAbandoned ? 'Abandoned Cart' : 'Pending Confirmation';
+    const tracking = isAbandoned ? 'CART-DROP' : 'PENDING';
+
+    db.prepare(
+      'INSERT INTO cod_orders (order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, bot_paused, rto_saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
+    ).run(orderCode, customerName, phone, city, address, product.name, qty, total, mkt.currency, mkt.cod_courier, tracking, status, nowStamp());
+
+    if (isAbandoned) {
+      logWebhook('cod', 'shopify.checkout/abandoned', 'inbound', { order_code: orderCode, customer: customerName, amount: total, currency: mkt.currency });
+      addMessage(
+        'cod',
+        orderCode,
+        'bot',
+        isUr
+          ? `Assalam-o-Alaikum ${customerName}! Aap ne **${mkt.cod_store_name}** par **${product.name}** (${formatMoney(total, mkt.currency)}) cart mein chhor diya tha.\n\n**Priority COD dispatch** ke liye neeche button dabain!`
+          : `Hi ${customerName}! You left **${product.name}** (${formatMoney(total, mkt.currency)}) in your cart at ${mkt.cod_store_name}.\n\nTap below to complete your Cash-on-Delivery order with **priority dispatch**!`,
+        [
+          { id: `confirm_order:${orderCode}`, label: 'Complete COD Order' },
+          { id: `cancel_order:${orderCode}`, label: 'No Thanks' },
+        ]
+      );
+      logWebhook('cod', 'whatsapp.abandoned_cart_sent', 'outbound', { order_code: orderCode, phone });
+    } else {
+      logWebhook('cod', 'shopify.order/created', 'inbound', { order_code: orderCode, customer: customerName, product: product.name, total, currency: mkt.currency });
+      addMessage(
+        'cod',
+        orderCode,
+        'bot',
+        isUr
+          ? `Assalam-o-Alaikum ${customerName}! **${mkt.cod_store_name}** par order karne ka shukriya.\n\n• Order: **#${orderCode}**\n• Item: ${qty}x ${product.name}\n• COD Total: **${formatMoney(total, mkt.currency)}**\n• Shehar: ${city}\n\n${mkt.cod_courier} ke zariye dispatch confirm karne ke liye neeche dabain:`
+          : `Assalam-o-Alaikum ${customerName}! Thank you for ordering from **${mkt.cod_store_name}**.\n\n• Order: **#${orderCode}**\n• Item: ${qty}x ${product.name}\n• COD Total: **${formatMoney(total, mkt.currency)}**\n• City: ${city}\n\nPlease tap below to confirm dispatch via ${mkt.cod_courier}:`,
+        [
+          { id: `confirm_order:${orderCode}`, label: 'Confirm Order' },
+          { id: `edit_address:${orderCode}`, label: 'Edit Address' },
+          { id: `cancel_order:${orderCode}`, label: 'Cancel Order' },
+        ]
+      );
+      logWebhook('cod', 'whatsapp.cod_confirmation_sent', 'outbound', { order_code: orderCode, phone });
+    }
+
+    res.json({ ok: true, order_code: orderCode });
+  });
+
+  app.post('/api/cod/messages', async (req, res) => {
+    const { thread_id = '', text = '', button_id = '' } = req.body || {};
+    if (!thread_id || (!text && !button_id)) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
+    }
+    const result = await handleCodMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/cod/human-reply', (req, res) => {
+    const { thread_id = '', text = '' } = req.body || {};
+    if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
+    getDb().prepare('UPDATE cod_orders SET bot_paused = 1 WHERE order_code = ?').run(thread_id);
+    addMessage('cod', thread_id, 'human', text.trim());
+    logWebhook('cod', 'dashboard.human_agent_replied', 'outbound', { order_code: thread_id, message: text.trim() });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/cod/toggle-bot', (req, res) => {
+    const { thread_id = '', paused = 0 } = req.body || {};
+    getDb().prepare('UPDATE cod_orders SET bot_paused = ? WHERE order_code = ?').run(paused ? 1 : 0, thread_id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/cod/dispatch', (req, res) => {
+    const db = getDb();
+    const { order_code = '' } = req.body || {};
+    const order = plain(db.prepare('SELECT * FROM cod_orders WHERE order_code = ?').get(order_code));
+    if (order) {
+      const tracking =
+        order.tracking_code === 'PENDING' || order.tracking_code === 'CART-DROP'
+          ? `PX-${randomInt(100000, 999999)}`
+          : order.tracking_code;
+      db.prepare("UPDATE cod_orders SET status = 'Dispatched', tracking_code = ? WHERE order_code = ?").run(tracking, order_code);
+      addMessage(
+        'cod',
+        order_code,
+        'bot',
+        `Great news! Your order **#${order_code}** has been handed over to **${order.courier}**.`,
+        [],
+        {
+          card: {
+            type: 'tracking',
+            order_code,
+            courier: order.courier,
+            tracking_code: tracking,
+            status: 'Dispatched',
+            city: order.city,
+          },
+        }
+      );
+      logWebhook('cod', 'courier.parcel.dispatched', 'outbound', { order_code, tracking });
+    }
+    res.json({ ok: true });
+  });
+
+  // ==================== NICHE 2: CLINICS ====================
+  app.get('/api/clinic/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const tomorrow = tomorrowDate();
+    const services = plainAll(db.prepare('SELECT * FROM clinic_services ORDER BY id ASC').all());
+    const appointments = plainAll(db.prepare('SELECT * FROM clinic_appointments ORDER BY id DESC').all());
+    const threads = plainAll(db.prepare('SELECT * FROM clinic_threads ORDER BY updated_at DESC').all());
+    const threadId = String(req.query.thread_id || threads[0]?.thread_id || 'CLINIC-DEMO');
+    const activeThread = threads.find((t) => t.thread_id === threadId) || null;
+    const messages = getMessages('clinic', threadId);
+    const logs = getWebhookLogs('clinic', 12);
+    const openSlots = clinicAvailableSlots(tomorrow);
+
+    let bookedCount = 0;
+    let confirmedCount = 0;
+    let afterHours = 0;
+    let bookedRevenue = 0;
+    for (const a of appointments) {
+      if (['Booked', 'Confirmed (Reminder)'].includes(a.status)) {
+        bookedCount++;
+        bookedRevenue += Number(a.fee || 0);
+      }
+      if (a.status === 'Confirmed (Reminder)') confirmedCount++;
+      const src = String(a.source || '').toLowerCase();
+      if (src.includes('ad') || src.includes('pm')) afterHours++;
+    }
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      tomorrow,
+      open_slots: openSlots,
+      services,
+      appointments,
+      threads,
+      active_thread: activeThread,
+      messages,
+      logs,
+      kpis: {
+        booked_count: bookedCount,
+        confirmed_count: confirmedCount,
+        after_hours: afterHours,
+        booked_revenue: bookedRevenue,
+      },
+    });
+  });
+
+  app.post('/api/clinic/ad-lead', async (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const patientName = String(body.patient_name || (mode === 'pk' ? 'Hammad Qureshi' : 'Chloe Bennett')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const inquiry = String(body.inquiry || 'Hi, saw your ad for Laser Teeth Whitening. What are the charges and do you have a slot tomorrow?').trim();
+    const threadId = `PT-${randomInt(200, 999)}`;
+
+    db.prepare('INSERT INTO clinic_threads (thread_id, patient_name, phone, state, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+      threadId,
+      patientName,
+      phone,
+      'idle',
+      nowStamp()
+    );
+    logWebhook('clinic', 'meta.ad.whatsapp_click', 'inbound', { thread_id: threadId, patient: patientName, time: '10:48 PM (After Hours)' });
+    await handleClinicMessage(threadId, inquiry, '');
+    res.json({ ok: true, thread_id: threadId });
+  });
+
+  app.post('/api/clinic/messages', async (req, res) => {
+    const { thread_id = 'CLINIC-DEMO', text = '', button_id = '' } = req.body || {};
+    if (!text && !button_id) return res.status(400).json({ ok: false, error: 'Empty message' });
+    const result = await handleClinicMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/clinic/human-reply', (req, res) => {
+    const { thread_id = '', text = '' } = req.body || {};
+    if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
+    getDb().prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), thread_id);
+    addMessage('clinic', thread_id, 'human', text.trim());
+    logWebhook('clinic', 'reception.human_replied', 'outbound', { thread_id, message: text.trim() });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/clinic/toggle-bot', (req, res) => {
+    const { thread_id = '', paused = 0 } = req.body || {};
+    getDb().prepare('UPDATE clinic_threads SET bot_paused = ? WHERE thread_id = ?').run(paused ? 1 : 0, thread_id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/clinic/reminder', (req, res) => {
+    const db = getDb();
+    const { booking_code = '', thread_id = 'CLINIC-DEMO' } = req.body || {};
+    const appt = plain(db.prepare('SELECT * FROM clinic_appointments WHERE booking_code = ?').get(booking_code));
+    if (appt) {
+      db.prepare('UPDATE clinic_appointments SET reminder_sent = 1 WHERE booking_code = ?').run(booking_code);
+      addMessage(
+        'clinic',
+        thread_id,
+        'bot',
+        `**24-Hour Appointment Reminder**\nHi ${appt.patient_name}, this is a reminder for your **${appt.service_name}** with ${appt.doctor} on **${appt.appt_date} at ${appt.appt_time}**.\n\nPlease tap below to confirm or reschedule:`,
+        [
+          { id: `confirm_appt:${booking_code}`, label: 'Confirm Visit' },
+          { id: `reschedule_appt:${booking_code}`, label: 'Reschedule' },
+        ]
+      );
+      logWebhook('clinic', 'whatsapp.reminder_24h_sent', 'outbound', { booking_code, patient: appt.patient_name });
+    }
+    res.json({ ok: true });
+  });
+
+  // ==================== NICHE 3: MARKETING AGENCIES ====================
+  app.get('/api/agency/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const clients = plainAll(db.prepare('SELECT * FROM agency_clients ORDER BY id ASC').all());
+    const clientId = Number(req.query.client_id || 0);
+
+    const allLeads = plainAll(
+      db
+        .prepare(
+          'SELECT l.*, c.name AS client_name, c.routing_channel, c.currency FROM agency_leads l JOIN agency_clients c ON c.id = l.client_id ORDER BY l.id DESC'
+        )
+        .all()
+    );
+    const leads = clientId > 0 ? allLeads.filter((l) => Number(l.client_id) === clientId) : allLeads;
+    const threadId = String(req.query.thread_id || leads[0]?.lead_code || 'LD-801');
+    const messages = getMessages('agency', threadId);
+    const logs = getWebhookLogs('agency', 12);
+
+    let hotCount = 0;
+    let callsBooked = 0;
+    let totalRetainer = 0;
+    let speedSum = 0;
+    for (const c of clients) totalRetainer += Number(c.monthly_retainer || 0);
+    for (const l of leads) {
+      if (l.tier === 'Hot') hotCount++;
+      if (l.status === 'Call Booked') callsBooked++;
+      speedSum += Number(l.response_seconds || 6);
+    }
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      clients,
+      all_leads: allLeads,
+      selected_client_id: clientId,
+      leads,
+      active_thread: threadId,
+      messages,
+      logs,
+      kpis: {
+        active_clients: clients.length,
+        total_retainer: totalRetainer,
+        hot_leads: hotCount,
+        calls_booked: callsBooked,
+        avg_speed_sec: leads.length > 0 ? Math.round((speedSum / leads.length) * 10) / 10 : 6,
+      },
+    });
+  });
+
+  app.post('/api/agency/leads', (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const clientId = Number(body.client_id || 1);
+    const leadName = String(body.lead_name || (mode === 'pk' ? 'Zeeshan Haider' : 'Nathaniel Cole')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const source = String(body.source || 'Meta Lead Ad').trim();
+    const note = String(body.inquiry_note || 'High-intent offer ad').trim();
+
+    const client = plain(db.prepare('SELECT * FROM agency_clients WHERE id = ?').get(clientId));
+    if (!client) return res.status(404).json({ ok: false, error: 'Client not found' });
+
+    const leadCode = `LD-${randomInt(810, 999)}`;
+    const speed = randomInt(4, 8);
+    db.prepare(
+      'INSERT INTO agency_leads (lead_code, client_id, lead_name, phone, source, inquiry_note, score, tier, status, response_seconds, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)'
+    ).run(leadCode, clientId, leadName, phone, source, note, 'Qualifying', 'Qualifying', speed, nowStamp());
+
+    logWebhook('agency', 'meta.leadgen.received', 'inbound', { client: client.name, lead_code: leadCode, lead_name: leadName, source });
+
+    const btnMap = {
+      'Real Estate': [
+        { id: 'need:investment', label: 'Investment / ROI Unit' },
+        { id: 'need:residential', label: 'Family Home / Plot' },
+      ],
+      'Dental Clinic': [
+        { id: 'need:implants', label: 'Implants / Aligners' },
+        { id: 'need:whitening', label: 'Whitening / Smile Makeover' },
+      ],
+    };
+    const sampleBtns = btnMap[client.industry] || [
+      { id: 'need:full_package', label: 'Full Package' },
+      { id: 'need:consultation', label: 'Consultation First' },
+    ];
+
+    addMessage(
+      'agency',
+      leadCode,
+      'bot',
+      isUr
+        ? `Assalam-o-Alaikum ${leadName}! **${client.name}** se ${source} par rabta karne ka shukriya *(${speed}s mein reply)*.\n\n3 chote sawal taake hamari team aap ko sahi guide kare:\n**1) Aap kis service ya package mein dilchaspi rakhte hain?**`
+        : `Hi ${leadName}! Thanks for submitting your request to **${client.name}** via ${source} *(replied in ${speed}s)*.\n\nQuick 3-step check so our team routes you right away:\n**1) What specific service or goal are you looking for?**`,
+      sampleBtns
+    );
+    logWebhook('agency', 'whatsapp.speed_to_lead_sent', 'outbound', { lead_code: leadCode, speed_seconds: speed });
+    res.json({ ok: true, lead_code: leadCode });
+  });
+
+  app.post('/api/agency/clients', (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    if (!name) return res.status(400).json({ ok: false, error: 'Client name is required' });
+
+    const industry = String(body.industry || 'Clinic / Med-Spa').trim();
+    const retainer = Math.max(0, Number(body.monthly_retainer || (mode === 'pk' ? 75000 : 1200)));
+    const adSpend = Math.max(0, Number(body.ad_spend || (mode === 'pk' ? 150000 : 3000)));
+    const routing = String(body.routing_channel || 'Client WhatsApp + Google Sheet').trim();
+    const slug = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${randomInt(10, 99)}`;
+
+    const result = db
+      .prepare(
+        'INSERT INTO agency_clients (slug, name, industry, market, monthly_retainer, currency, ad_spend, routing_channel, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(slug, name, industry, mkt.cod_cities[0], retainer, mkt.currency, adSpend, routing, 'Active', nowStamp());
+
+    const newId = Number(result.lastInsertRowid);
+    logWebhook('agency', 'agency.client.auto_onboarded', 'outbound', {
+      client_id: newId,
+      client_name: name,
+      provisioned: ['CRM Pipeline', 'Meta Lead Webhook', 'WhatsApp Welcome Template', 'Weekly ROI Sheet'],
+    });
+    res.json({ ok: true, client_id: newId });
+  });
+
+  app.post('/api/agency/messages', async (req, res) => {
+    const { thread_id = '', text = '', button_id = '' } = req.body || {};
+    if (!thread_id || (!text && !button_id)) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
+    }
+    const result = await handleAgencyMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/agency/human-reply', (req, res) => {
+    const { thread_id = '', text = '' } = req.body || {};
+    if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
+    getDb().prepare('UPDATE agency_leads SET bot_paused = 1 WHERE lead_code = ?').run(thread_id);
+    addMessage('agency', thread_id, 'human', text.trim());
+    logWebhook('agency', 'agency.account_manager_replied', 'outbound', { lead_code: thread_id, message: text.trim() });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/agency/toggle-bot', (req, res) => {
+    const { thread_id = '', paused = 0 } = req.body || {};
+    getDb().prepare('UPDATE agency_leads SET bot_paused = ? WHERE lead_code = ?').run(paused ? 1 : 0, thread_id);
+    res.json({ ok: true });
+  });
+
+  // ==================== NICHE 4: REAL ESTATE ====================
+  app.get('/api/realestate/state', (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const langMode = getSetting('lang_mode', 'en');
+    const tomorrow = tomorrowDate();
+    const properties = plainAll(db.prepare('SELECT * FROM realestate_properties ORDER BY id ASC').all());
+    const leads = plainAll(db.prepare('SELECT * FROM realestate_leads ORDER BY id DESC').all());
+    const threadId = String(req.query.thread_id || leads[0]?.lead_code || 'RE-501');
+    const messages = getMessages('realestate', threadId);
+    const logs = getWebhookLogs('realestate', 12);
+    const openSlots = realEstateAvailableSlots(tomorrow);
+
+    let hotLeads = 0;
+    let viewingsBooked = 0;
+    let pipelineValue = 0;
+    const propPriceMap = new Map(properties.map((p) => [p.prop_code, mkt.mode === 'pk' ? p.price_pk : p.price_intl]));
+    for (const l of leads) {
+      if (l.tier === 'Hot') {
+        hotLeads++;
+        pipelineValue += Number(propPriceMap.get(l.property_code) || 0);
+      }
+      if (l.status === 'Hot - Viewing Booked') viewingsBooked++;
+    }
+
+    res.json({
+      ok: true,
+      lang_mode: langMode,
+      market: mkt,
+      tomorrow,
+      open_slots: openSlots,
+      properties,
+      leads,
+      active_thread: threadId,
+      messages,
+      logs,
+      kpis: {
+        total_leads: leads.length,
+        hot_leads: hotLeads,
+        viewings_booked: viewingsBooked,
+        pipeline_value: pipelineValue,
+      },
+    });
+  });
+
+  app.post('/api/realestate/leads', (req, res) => {
+    const db = getDb();
+    const mode = getSetting('market_mode', 'pk');
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const mkt = effectiveMarketConfig();
+    const body = req.body || {};
+    const leadName = String(body.lead_name || (mode === 'pk' ? 'Bilal Humayun' : 'Claire Vance')).trim();
+    const phone = String(body.phone || mkt.phone_placeholder).trim();
+    const source = String(body.source || (mode === 'pk' ? 'Zameen / Property Portal' : 'Meta Lead Ad')).trim();
+    const propertyCode = String(body.property_code || '').trim();
+    const leadCode = `RE-${randomInt(510, 999)}`;
+
+    db.prepare(
+      'INSERT INTO realestate_leads (lead_code, lead_name, phone, source, property_code, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
+    ).run(leadCode, leadName, phone, source, propertyCode, 'Qualifying', 'Qualifying', nowStamp());
+
+    logWebhook('realestate', 'realestate.portal_lead_received', 'inbound', {
+      agency: mkt.re_agency_name,
+      lead_code: leadCode,
+      lead_name: leadName,
+      source,
+      property_code: propertyCode || 'General Inquiry',
+    });
+
+    const prop = propertyCode
+      ? plain(db.prepare('SELECT * FROM realestate_properties WHERE prop_code = ?').get(propertyCode))
+      : null;
+
+    const meta = prop
+      ? {
+          card: {
+            type: 'property',
+            prop_code: prop.prop_code,
+            title: prop.title,
+            property_type: prop.property_type,
+            intent: prop.intent,
+            location: prop.location,
+            area_size: prop.area_size,
+            price: formatMoney(mode === 'pk' ? prop.price_pk : prop.price_intl, mkt.currency),
+            installments: prop.installments,
+            map_url: prop.map_url,
+          },
+        }
+      : {};
+
+    addMessage(
+      'realestate',
+      leadCode,
+      'bot',
+      isUr
+        ? `Assalam-o-Alaikum ${leadName}! **${mkt.re_agency_name}** se ${source} par rabta karne ka shukriya.\n\nAap ko best listings aur viewing slots bhejne ke liye bas 3 sawal:\n**1) Aap kis maqsad ke liye property dekh rahe hain?**`
+        : `Assalam-o-Alaikum ${leadName}! Thanks for inquiring with **${mkt.re_agency_name}** via ${source}.\n\nQuick 3-step check so I match the best options & arrange a tour:\n**1) Are you looking to buy a home, invest, or rent?**`,
+      [
+        { id: 're_intent:buy', label: 'Buy Home / Apartment' },
+        { id: 're_intent:invest', label: 'Investment / Plot' },
+        { id: 're_intent:rent', label: 'Commercial / Rental' },
+      ],
+      meta
+    );
+    logWebhook('realestate', 'whatsapp.re_qualifier_started', 'outbound', { lead_code: leadCode, phone });
+    res.json({ ok: true, lead_code: leadCode });
+  });
+
+  app.post('/api/realestate/messages', async (req, res) => {
+    const { thread_id = '', text = '', button_id = '' } = req.body || {};
+    if (!thread_id || (!text && !button_id)) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
+    }
+    const result = await handleRealEstateMessage(String(thread_id), String(text), String(button_id));
+    res.json({ ok: true, result });
+  });
+
+  app.post('/api/realestate/human-reply', (req, res) => {
+    const { thread_id = '', text = '' } = req.body || {};
+    if (!thread_id || !text.trim()) return res.status(400).json({ ok: false, error: 'Missing thread_id or reply' });
+    getDb().prepare('UPDATE realestate_leads SET bot_paused = 1 WHERE lead_code = ?').run(thread_id);
+    addMessage('realestate', thread_id, 'human', text.trim());
+    logWebhook('realestate', 'realestate.agent_replied', 'outbound', { lead_code: thread_id, message: text.trim() });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/realestate/toggle-bot', (req, res) => {
+    const { thread_id = '', paused = 0 } = req.body || {};
+    getDb().prepare('UPDATE realestate_leads SET bot_paused = ? WHERE lead_code = ?').run(paused ? 1 : 0, thread_id);
+    res.json({ ok: true });
+  });
+
+  // Serve React production build when present
+  const distDir = path.join(APP_ROOT, 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api')) return next();
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return app;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(APP_ROOT, 'server/index.js');
+if (isMain) {
+  const port = Number(process.env.PORT || 3001);
+  const app = createApp();
+  app.listen(port, '127.0.0.1', () => {
+    console.log(`FlowOps Node/Express server running at http://127.0.0.1:${port}`);
+  });
+}

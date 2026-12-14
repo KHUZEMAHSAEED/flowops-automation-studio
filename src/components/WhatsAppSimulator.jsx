@@ -1,0 +1,308 @@
+import React, { useEffect, useRef, useState } from 'react';
+
+function renderFormattedLine(line, lineIdx) {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return (
+    <React.Fragment key={lineIdx}>
+      {tokens.map((tok, i) => {
+        if (tok.startsWith('**') && tok.endsWith('**')) {
+          return <strong key={i}>{tok.slice(2, -2)}</strong>;
+        }
+        if (tok.startsWith('`') && tok.endsWith('`')) {
+          return (
+            <code key={i} className="inline-code">
+              {tok.slice(1, -1)}
+            </code>
+          );
+        }
+        return <React.Fragment key={i}>{tok}</React.Fragment>;
+      })}
+    </React.Fragment>
+  );
+}
+
+function RichCard({ card }) {
+  if (!card || !card.type) return null;
+
+  if (card.type === 'tracking') {
+    const step = card.status === 'Dispatched' ? 3 : card.status === 'COD-Confirmed' ? 2 : 1;
+    return (
+      <div className="wa-card">
+        <div className="wa-card-top">
+          <span className="badge badge-info">{card.courier}</span>
+          <code>{card.tracking_code}</code>
+        </div>
+        <div style={{ fontSize: '0.78rem', fontWeight: 700, margin: '0.35rem 0 0.2rem' }}>
+          Order #{card.order_code} · {card.city}
+        </div>
+        <div className="track-steps">
+          <span className={step >= 1 ? 'done' : ''}>Ordered</span>
+          <span className={step >= 2 ? 'done' : ''}>Confirmed</span>
+          <span className={step >= 3 ? 'done' : ''}>Dispatched</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (card.type === 'location') {
+    return (
+      <div className="wa-card">
+        <div className="wa-map-banner">Google Maps Pin · Verified Clinic</div>
+        <div style={{ fontSize: '0.8rem', fontWeight: 700, marginTop: '0.35rem' }}>{card.clinic_name}</div>
+        <div className="muted" style={{ fontSize: '0.75rem' }}>{card.address}</div>
+        <div className="muted" style={{ fontSize: '0.74rem', marginTop: '0.15rem' }}>{card.hours}</div>
+        {card.map_url && (
+          <a
+            href={card.map_url}
+            target="_blank"
+            rel="noreferrer"
+            style={{ display: 'inline-block', marginTop: '0.35rem', fontSize: '0.76rem', fontWeight: 700, color: 'var(--primary)' }}
+          >
+            Open Directions →
+          </a>
+        )}
+      </div>
+    );
+  }
+
+  if (card.type === 'appointment') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #16a34a' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-success">CONFIRMED VISIT</span>
+          <strong>#{card.booking_code}</strong>
+        </div>
+        <div style={{ fontSize: '0.8rem', fontWeight: 700, marginTop: '0.3rem' }}>{card.service}</div>
+        <div className="muted" style={{ fontSize: '0.75rem' }}>{card.doctor}</div>
+        <div style={{ fontSize: '0.76rem', marginTop: '0.25rem' }}>
+          <strong>{card.date}</strong> at <strong>{card.time}</strong> · {card.fee}
+        </div>
+      </div>
+    );
+  }
+
+  if (card.type === 'lead_score') {
+    const isHot = card.tier === 'Hot';
+    return (
+      <div className="wa-card">
+        <div className="wa-card-top">
+          <span className={isHot ? 'badge badge-success' : 'badge badge-warn'}>
+            {card.tier.toUpperCase()} · {card.score}/100
+          </span>
+          <span className="muted" style={{ fontSize: '0.73rem' }}>{card.speed}s reply</span>
+        </div>
+        <div className="score-bar-track">
+          <div
+            className="score-bar-fill"
+            style={{ width: `${Math.min(100, Number(card.score || 0))}%`, background: isHot ? '#16a34a' : '#d97706' }}
+          />
+        </div>
+        <div className="muted" style={{ fontSize: '0.74rem', marginTop: '0.25rem' }}>
+          Routed to: <code>{card.channel}</code>
+        </div>
+      </div>
+    );
+  }
+
+  if (card.type === 'property') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid var(--primary)' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-info">
+            {card.property_type} · {card.intent}
+          </span>
+          <code>#{card.prop_code}</code>
+        </div>
+        <div style={{ fontSize: '0.82rem', fontWeight: 700, marginTop: '0.32rem' }}>{card.title}</div>
+        <div style={{ fontSize: '0.88rem', fontWeight: 800, color: 'var(--primary)', marginTop: '0.18rem' }}>
+          {card.price}
+        </div>
+        <div className="muted" style={{ fontSize: '0.74rem', marginTop: '0.18rem' }}>
+          Area: <strong>{card.area_size}</strong> · {card.location}
+        </div>
+        <div className="muted" style={{ fontSize: '0.73rem', marginTop: '0.12rem' }}>{card.installments}</div>
+        {card.map_url && (
+          <a
+            href={card.map_url}
+            target="_blank"
+            rel="noreferrer"
+            style={{ display: 'inline-block', marginTop: '0.35rem', fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}
+          >
+            View Property Map Pin →
+          </a>
+        )}
+      </div>
+    );
+  }
+
+  if (card.type === 'viewing') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #16a34a' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-success">SITE VIEWING CONFIRMED</span>
+          <strong>#{card.lead_code}</strong>
+        </div>
+        <div style={{ fontSize: '0.8rem', fontWeight: 700, marginTop: '0.3rem' }}>{card.property_title}</div>
+        <div className="muted" style={{ fontSize: '0.74rem' }}>{card.location}</div>
+        <div style={{ fontSize: '0.76rem', marginTop: '0.25rem' }}>
+          Tour: <strong>{card.date}</strong> at <strong>{card.time}</strong>
+        </div>
+        {card.map_url && (
+          <a
+            href={card.map_url}
+            target="_blank"
+            rel="noreferrer"
+            style={{ display: 'inline-block', marginTop: '0.3rem', fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary)' }}
+          >
+            Open Site Location →
+          </a>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+}
+
+export default function WhatsAppSimulator({
+  avatar,
+  title,
+  subtitle,
+  badgeText,
+  badgeClass = 'badge badge-success',
+  messages = [],
+  quickChips = [],
+  placeholder = 'Type a message as customer...',
+  onSendText,
+  onClickButton,
+}) {
+  const [text, setText] = useState('');
+  const [typing, setTyping] = useState(false);
+  const listRef = useRef(null);
+
+  useEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages, typing]);
+
+  async function runWithTyping(fn) {
+    setTyping(true);
+    const minDelay = new Promise((r) => setTimeout(r, 420));
+    try {
+      await Promise.all([fn(), minDelay]);
+    } finally {
+      setTyping(false);
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    const trimmed = text.trim();
+    if (!trimmed || typing) return;
+    setText('');
+    await runWithTyping(() => onSendText(trimmed));
+  }
+
+  return (
+    <div className="wa-phone">
+      <div className="wa-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+          <div className="wa-avatar">{avatar}</div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>{title}</div>
+            <div style={{ fontSize: '0.73rem', opacity: 0.88 }}>
+              {typing ? 'typing...' : subtitle}
+            </div>
+          </div>
+        </div>
+        <span className={badgeClass}>{badgeText}</span>
+      </div>
+
+      <div ref={listRef} className="wa-messages">
+        {messages.length === 0 ? (
+          <div className="muted" style={{ textAlign: 'center', marginTop: '2rem' }}>
+            No messages in this thread yet.
+          </div>
+        ) : (
+          messages.map((m) => {
+            const roleLabel = m.sender === 'human' ? 'Human Agent · ' : m.sender === 'bot' ? 'AI Bot · ' : '';
+            const time = (m.created_at || '').slice(11, 16);
+            const lines = String(m.body || '').split('\n');
+            return (
+              <div key={m.id} className={`wa-msg ${m.sender}`}>
+                <div>
+                  {lines.map((line, idx) => (
+                    <React.Fragment key={idx}>
+                      {renderFormattedLine(line, idx)}
+                      {idx < lines.length - 1 && <br />}
+                    </React.Fragment>
+                  ))}
+                </div>
+                {m.meta?.card && <RichCard card={m.meta.card} />}
+                {Array.isArray(m.buttons) && m.buttons.length > 0 && (
+                  <div className="wa-buttons">
+                    {m.buttons.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        className="wa-btn"
+                        disabled={typing}
+                        onClick={() => runWithTyping(() => onClickButton(b.id, b.label))}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="wa-meta">
+                  {roleLabel}
+                  {time}
+                </div>
+              </div>
+            );
+          })
+        )}
+
+        {typing && (
+          <div className="wa-msg bot typing-bubble" aria-label="AI Bot is typing">
+            <span className="dot" />
+            <span className="dot" />
+            <span className="dot" />
+          </div>
+        )}
+      </div>
+
+      {quickChips.length > 0 && (
+        <div style={{ background: '#f8fafc', padding: '0.4rem 0.65rem', borderTop: '1px solid #e2e8f0' }}>
+          <div className="chip-row">
+            {quickChips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                className="chip"
+                disabled={typing}
+                onClick={() => runWithTyping(() => onSendText(chip))}
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <form className="wa-composer" onSubmit={handleSubmit}>
+        <input
+          type="text"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={placeholder}
+          disabled={typing}
+        />
+        <button type="submit" className="btn btn-primary btn-sm" disabled={typing}>
+          Send
+        </button>
+      </form>
+    </div>
+  );
+}
