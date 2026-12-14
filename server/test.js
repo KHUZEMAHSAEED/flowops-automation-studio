@@ -599,6 +599,47 @@ try {
     rlServer.close();
   }
 
+  // 3l. Phase 5A: Shared Human Inbox & Automated Background Scheduler
+  const inboxEsc = await req('GET', '/api/inbox/threads', null);
+  assert.ok(inboxEsc.escalated_count >= 1, 'Expected clinic guardrail escalation in inbox queue');
+  const escalatedItem = inboxEsc.threads.find((t) => t.niche === 'clinic' && t.thread_id === 'CLINIC-DEMO');
+  assert.ok(escalatedItem);
+
+  await req('POST', '/api/inbox/assign', {
+    niche: 'clinic',
+    thread_id: 'CLINIC-DEMO',
+    assigned_agent: 'Dr. Sara Desk',
+    sla_priority: 'Urgent',
+    note: 'Called patient and confirmed appointment.',
+  });
+  await req('POST', '/api/inbox/reply', {
+    niche: 'clinic',
+    thread_id: 'CLINIC-DEMO',
+    text: 'Dr. Sara here — we have scheduled you right away.',
+  });
+  const inboxDet = await req('GET', '/api/inbox/messages?niche=clinic&thread_id=CLINIC-DEMO');
+  assert.equal(inboxDet.thread.assigned_agent, 'Dr. Sara Desk');
+  assert.ok(inboxDet.thread.internal_notes.some((n) => n.text.includes('Called patient')));
+  assert.ok(inboxDet.thread.messages.some((m) => m.sender === 'human' && m.body.includes('Dr. Sara here')));
+
+  await req('POST', '/api/inbox/resolve', { niche: 'clinic', thread_id: 'CLINIC-DEMO' });
+  const afterResolve = await req('GET', '/api/inbox/messages?niche=clinic&thread_id=CLINIC-DEMO');
+  assert.equal(afterResolve.thread.bot_paused, false);
+
+  const jobsInit = await req('GET', '/api/scheduler/jobs');
+  assert.ok(jobsInit.pending_count >= 2);
+  const customJob = await req('POST', '/api/scheduler/jobs', {
+    job_type: 'appt_reminder_24h',
+    niche: 'clinic',
+    thread_id: 'CLINIC-DEMO',
+    ref_code: 'APT-201',
+    title: 'Manual 24h Reminder Test',
+    delay_minutes: 30,
+  });
+  await req('POST', `/api/scheduler/jobs/${customJob.job_code}/cancel`, {});
+  const runSummary = await req('POST', '/api/scheduler/run-due', { force_all: false });
+  assert.ok(runSummary.executed_count >= 2, 'Expected due JOB-101 and JOB-102 to execute automatically');
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');
@@ -648,6 +689,8 @@ try {
   const wsReset = await req('GET', '/api/workspaces');
   assert.equal(wsReset.workspaces.length, 3);
   assert.equal(wsReset.active_workspace_id, 1);
+  const schedReset = await req('GET', '/api/scheduler/jobs');
+  assert.equal(schedReset.jobs.length, 3);
 
   console.log('ALL_NODE_EXPRESS_API_TESTS_PASSED');
 } finally {

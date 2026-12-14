@@ -165,6 +165,10 @@ export function getDb() {
     if (!wsCount || wsCount.c === 0) {
       seedWorkspacesAndUsers(instance);
     }
+    const jobsCount = instance.prepare('SELECT COUNT(*) AS c FROM scheduled_jobs').get();
+    if (!jobsCount || jobsCount.c === 0) {
+      seedInboxAndSchedulerData(instance, mkt);
+    }
   }
   migratePlaintextSecrets(instance);
   return instance;
@@ -489,6 +493,30 @@ function initSchema(db) {
       share_token TEXT NOT NULL UNIQUE,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS thread_assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      niche TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      assigned_agent TEXT NOT NULL DEFAULT 'Unassigned',
+      sla_priority TEXT NOT NULL DEFAULT 'Normal',
+      notes_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL,
+      UNIQUE(niche, thread_id)
+    );
+    CREATE TABLE IF NOT EXISTS scheduled_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_code TEXT NOT NULL UNIQUE,
+      job_type TEXT NOT NULL,
+      niche TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      ref_code TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      run_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      result_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      executed_at TEXT NOT NULL DEFAULT ''
+    );
   `);
 }
 
@@ -712,12 +740,15 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
     DELETE FROM followup_sequences;
     DELETE FROM broadcast_campaigns;
     DELETE FROM connector_events;
+    DELETE FROM thread_assignments;
+    DELETE FROM scheduled_jobs;
     DELETE FROM sqlite_sequence WHERE name IN (
       'cod_products', 'cod_orders', 'clinic_services', 'clinic_appointments',
       'agency_clients', 'agency_leads', 'realestate_properties', 'realestate_leads',
       'restaurant_menu', 'restaurant_orders', 'salon_services', 'salon_bookings',
       'school_programs', 'school_inquiries', 'knowledge_docs', 'followup_sequences',
-      'broadcast_campaigns', 'connector_events', 'messages', 'webhook_logs'
+      'broadcast_campaigns', 'connector_events', 'messages', 'webhook_logs',
+      'thread_assignments', 'scheduled_jobs'
     );
   `);
 
@@ -891,9 +922,67 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
   seedFollowupSequences(db, mkt, isUr);
   seedBroadcastCampaigns(db, mkt, isUr);
   seedConnectorEvents(db, mkt);
+  seedInboxAndSchedulerData(db, mkt);
   if (initSettings || resetWorkspaces) {
     seedWorkspacesAndUsers(db);
   }
+}
+
+export function seedInboxAndSchedulerData(db, mkt) {
+  db.exec('DELETE FROM thread_assignments; DELETE FROM scheduled_jobs;');
+  db.prepare(
+    'INSERT INTO thread_assignments (niche, thread_id, assigned_agent, sla_priority, notes_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(
+    'cod',
+    'ORD-1044',
+    'Ayesha (Recovery Desk)',
+    'High',
+    JSON.stringify([{ author: 'Supervisor', text: 'High-value abandoned cart — follow up before 6 PM.', at: nowStamp(-900000) }]),
+    nowStamp(-900000)
+  );
+
+  const jobStmt = db.prepare(
+    'INSERT INTO scheduled_jobs (job_code, job_type, niche, thread_id, ref_code, title, run_at, status, result_json, created_at, executed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  jobStmt.run(
+    'JOB-101',
+    'followup_nudge',
+    'cod',
+    'ORD-1044',
+    'SEQ-101',
+    'Due +24h Abandoned Cart Follow-Up (ORD-1044)',
+    nowStamp(-60000),
+    'Pending',
+    '{}',
+    nowStamp(-3600000),
+    ''
+  );
+  jobStmt.run(
+    'JOB-102',
+    'appt_reminder_24h',
+    'clinic',
+    'CLINIC-DEMO',
+    'APT-201',
+    `24h Clinic Appointment Reminder (${mkt.clinic_name})`,
+    nowStamp(-30000),
+    'Pending',
+    '{}',
+    nowStamp(-1800000),
+    ''
+  );
+  jobStmt.run(
+    'JOB-103',
+    'followup_nudge',
+    'realestate',
+    'RE-502',
+    'SEQ-103',
+    'Upcoming +24h Property Viewing Reminder (RE-502)',
+    nowStamp(3600000),
+    'Pending',
+    '{}',
+    nowStamp(),
+    ''
+  );
 }
 
 export function seedRealEstateData(db, mkt, isUr = false) {

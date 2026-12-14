@@ -51,6 +51,18 @@ import {
 } from './auth.js';
 import { buildImportableBlueprints, computeAnalyticsOverview } from './analytics.js';
 import { createRateLimiter, sendError, validateMiddleware } from './security.js';
+import {
+  assignInboxThread,
+  cancelScheduledJob,
+  enqueueScheduledJob,
+  getInboxThreadDetail,
+  listInboxThreads,
+  listScheduledJobs,
+  processDueJobs,
+  replyInboxThread,
+  resolveInboxThread,
+  startSchedulerWorker,
+} from './inbox.js';
 import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
 import {
   dispatchAlert,
@@ -1279,7 +1291,15 @@ export function createApp(options = {}) {
       'INSERT INTO followup_sequences (seq_code, niche, thread_id, recipient_name, phone, current_step, status, history_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
     ).run(seqCode, String(niche), String(thread_id), String(recipient_name), String(phone), 'Active', '[]', stamp, stamp);
     logWebhook('growth', 'followup.sequence_enrolled', 'inbound', { seq_code: seqCode, niche, thread_id, recipient_name });
-    res.json({ ok: true, seq_code: seqCode });
+    const jobCode = enqueueScheduledJob({
+      job_type: 'followup_nudge',
+      niche: String(niche),
+      thread_id: String(thread_id),
+      ref_code: seqCode,
+      title: `Auto +1h Follow-Up Nudge (${recipient_name})`,
+      delay_minutes: 60,
+    });
+    res.json({ ok: true, seq_code: seqCode, job_code: jobCode });
   });
 
   app.post('/api/followups/trigger', (req, res) => {
@@ -2149,6 +2169,109 @@ export function createApp(options = {}) {
     res.json({ ok: true, base_url: baseUrl, blueprints });
   });
 
+  // ==================== PHASE 5A: UNIFIED INBOX & BACKGROUND SCHEDULER ====================
+  app.get('/api/inbox/threads', (req, res) => {
+    const filter = req.query.filter === 'all' ? 'all' : 'escalated';
+    const threads = listInboxThreads(filter);
+    const escalatedCount = listInboxThreads('escalated').length;
+    res.json({ ok: true, filter, escalated_count: escalatedCount, threads });
+  });
+
+  app.get('/api/inbox/messages', (req, res) => {
+    const niche = String(req.query.niche || '').trim();
+    const threadId = String(req.query.thread_id || '').trim();
+    const detail = getInboxThreadDetail(niche, threadId);
+    if (detail.error) return sendError(res, 404, detail.error, 'NOT_FOUND');
+    res.json({ ok: true, thread: detail });
+  });
+
+  app.post(
+    '/api/inbox/assign',
+    validateMiddleware({
+      niche: { type: 'string', required: true },
+      thread_id: { type: 'string', required: true },
+      assigned_agent: { type: 'string', maxLen: 80 },
+      note: { type: 'string', maxLen: 600 },
+    }),
+    (req, res) => {
+      const result = assignInboxThread(req.body || {});
+      if (result.error) return sendError(res, 400, result.error, 'VALIDATION_ERROR');
+      res.json(result);
+    }
+  );
+
+  app.post(
+    '/api/inbox/reply',
+    validateMiddleware({
+      niche: { type: 'string', required: true },
+      thread_id: { type: 'string', required: true },
+      text: { type: 'string', required: true, minLen: 1, maxLen: 2000 },
+    }),
+    (req, res) => {
+      const result = replyInboxThread(req.body || {});
+      if (result.error) return sendError(res, 404, result.error, 'NOT_FOUND');
+      res.json(result);
+    }
+  );
+
+  app.post(
+    '/api/inbox/resolve',
+    validateMiddleware({
+      niche: { type: 'string', required: true },
+      thread_id: { type: 'string', required: true },
+    }),
+    (req, res) => {
+      const result = resolveInboxThread(req.body || {});
+      if (result.error) return sendError(res, 404, result.error, 'NOT_FOUND');
+      res.json(result);
+    }
+  );
+
+  app.get('/api/scheduler/jobs', (_req, res) => {
+    const jobs = listScheduledJobs();
+    res.json({
+      ok: true,
+      worker_interval_sec: 15,
+      pending_count: jobs.filter((j) => j.status === 'Pending').length,
+      jobs,
+    });
+  });
+
+  app.post(
+    '/api/scheduler/jobs',
+    validateMiddleware({
+      job_type: { type: 'string', required: true, enum: ['followup_nudge', 'appt_reminder_24h', 'broadcast_send'] },
+      niche: { type: 'string', required: true },
+      thread_id: { type: 'string', required: true },
+      ref_code: { type: 'string', maxLen: 60 },
+      title: { type: 'string', maxLen: 140 },
+    }),
+    (req, res) => {
+      const body = req.body || {};
+      const jobCode = enqueueScheduledJob({
+        job_type: body.job_type,
+        niche: body.niche,
+        thread_id: body.thread_id,
+        ref_code: body.ref_code || '',
+        title: body.title || '',
+        delay_minutes: Number(body.delay_minutes || 0),
+      });
+      res.json({ ok: true, job_code: jobCode });
+    }
+  );
+
+  app.post('/api/scheduler/run-due', (req, res) => {
+    const forceAll = Boolean(req.body?.force_all);
+    const summary = processDueJobs({ forceAll });
+    res.json({ ok: true, ...summary });
+  });
+
+  app.post('/api/scheduler/jobs/:jobCode/cancel', (req, res) => {
+    const result = cancelScheduledJob(String(req.params.jobCode || ''));
+    if (!result.ok) return sendError(res, 404, 'Pending job not found', 'NOT_FOUND');
+    res.json({ ok: true });
+  });
+
   // Consistent 404 & Error Handling on /api/*
   app.use('/api', (_req, res) => {
     sendError(res, 404, 'API endpoint not found', 'NOT_FOUND');
@@ -2177,6 +2300,7 @@ if (isMain) {
   const port = Number(process.env.PORT || 3001);
   const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
   const app = createApp();
+  startSchedulerWorker(15_000);
   app.listen(port, host, () => {
     console.log(`FlowOps Node/Express server running at http://${host}:${port}`);
   });
