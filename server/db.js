@@ -169,6 +169,10 @@ export function getDb() {
     if (!jobsCount || jobsCount.c === 0) {
       seedInboxAndSchedulerData(instance, mkt);
     }
+    const payCount = instance.prepare('SELECT COUNT(*) AS c FROM buyer_risk_profiles').get();
+    if (!payCount || payCount.c === 0) {
+      seedPaymentsAndRiskData(instance, mkt);
+    }
   }
   migratePlaintextSecrets(instance);
   return instance;
@@ -517,6 +521,34 @@ function initSchema(db) {
       created_at TEXT NOT NULL,
       executed_at TEXT NOT NULL DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS buyer_risk_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      phone TEXT NOT NULL UNIQUE,
+      customer_name TEXT NOT NULL,
+      delivered_count INTEGER NOT NULL DEFAULT 0,
+      rto_refused_count INTEGER NOT NULL DEFAULT 0,
+      risk_score INTEGER NOT NULL DEFAULT 20,
+      risk_tier TEXT NOT NULL DEFAULT 'Trusted',
+      last_reason TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS payment_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      link_code TEXT NOT NULL UNIQUE,
+      niche TEXT NOT NULL,
+      thread_id TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL,
+      phone TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      total_amount INTEGER NOT NULL DEFAULT 0,
+      deposit_amount INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL,
+      gateway TEXT NOT NULL,
+      pay_url TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Pending',
+      paid_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -742,13 +774,15 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
     DELETE FROM connector_events;
     DELETE FROM thread_assignments;
     DELETE FROM scheduled_jobs;
+    DELETE FROM buyer_risk_profiles;
+    DELETE FROM payment_links;
     DELETE FROM sqlite_sequence WHERE name IN (
       'cod_products', 'cod_orders', 'clinic_services', 'clinic_appointments',
       'agency_clients', 'agency_leads', 'realestate_properties', 'realestate_leads',
       'restaurant_menu', 'restaurant_orders', 'salon_services', 'salon_bookings',
       'school_programs', 'school_inquiries', 'knowledge_docs', 'followup_sequences',
       'broadcast_campaigns', 'connector_events', 'messages', 'webhook_logs',
-      'thread_assignments', 'scheduled_jobs'
+      'thread_assignments', 'scheduled_jobs', 'buyer_risk_profiles', 'payment_links'
     );
   `);
 
@@ -923,9 +957,87 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
   seedBroadcastCampaigns(db, mkt, isUr);
   seedConnectorEvents(db, mkt);
   seedInboxAndSchedulerData(db, mkt);
+  seedPaymentsAndRiskData(db, mkt);
   if (initSettings || resetWorkspaces) {
     seedWorkspacesAndUsers(db);
   }
+}
+
+export function seedPaymentsAndRiskData(db, mkt) {
+  const isPk = mkt.mode === 'pk';
+  const cur = mkt.currency;
+  db.exec('DELETE FROM buyer_risk_profiles; DELETE FROM payment_links;');
+
+  const riskStmt = db.prepare(
+    'INSERT INTO buyer_risk_profiles (phone, customer_name, delivered_count, rto_refused_count, risk_score, risk_tier, last_reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  riskStmt.run(
+    isPk ? '+92 300 4128954' : '+971 50 482 1930',
+    isPk ? 'Hamza Tariq' : 'Liam Carter',
+    4,
+    0,
+    12,
+    'Trusted',
+    '4 successful pre-confirmed COD deliveries',
+    nowStamp(-86400000)
+  );
+  riskStmt.run(
+    isPk ? '+92 321 9981203' : '+44 7700 900412',
+    isPk ? 'Sana Mir' : 'Sophia Chen',
+    1,
+    1,
+    50,
+    'Medium',
+    '1 past missed delivery attempt',
+    nowStamp(-43200000)
+  );
+  riskStmt.run(
+    isPk ? '+92 311 0009911' : '+971 50 0009911',
+    isPk ? 'Kamran Repeat-RTO' : 'Risky Repeat Buyer',
+    0,
+    2,
+    78,
+    'High Risk',
+    '2 prior unclaimed COD returns — deposit required before dispatch',
+    nowStamp(-7200000)
+  );
+
+  const gw = isPk ? 'Easypaisa / JazzCash / Raast' : 'Stripe Checkout Link';
+  const payStmt = db.prepare(
+    'INSERT INTO payment_links (link_code, niche, thread_id, customer_name, phone, title, total_amount, deposit_amount, currency, gateway, pay_url, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  payStmt.run(
+    'PAY-301',
+    'clinic',
+    'CLINIC-DEMO',
+    isPk ? 'Fatima Tariq' : 'Emma Wright',
+    isPk ? '+92 333 1190221' : '+971 52 881 9012',
+    'HydraFacial Slot Booking Advance',
+    isPk ? 18000 : 240,
+    isPk ? 3000 : 50,
+    cur,
+    gw,
+    'https://pay.flowops.pk/i/PAY-301',
+    'Paid',
+    nowStamp(-5400000),
+    nowStamp(-7200000)
+  );
+  payStmt.run(
+    'PAY-302',
+    'salon',
+    'SALON-DEMO',
+    isPk ? 'Mahnoor Bridal' : 'Chloe Laurent',
+    isPk ? '+92 345 2299881' : '+971 55 441 2219',
+    'Bridal / Keratin Chair Reservation Deposit',
+    isPk ? 14500 : 185,
+    isPk ? 2500 : 40,
+    cur,
+    gw,
+    'https://pay.flowops.pk/i/PAY-302',
+    'Pending',
+    '',
+    nowStamp(-1800000)
+  );
 }
 
 export function seedInboxAndSchedulerData(db, mkt) {

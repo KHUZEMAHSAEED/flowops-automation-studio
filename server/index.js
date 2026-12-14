@@ -63,6 +63,12 @@ import {
   resolveInboxThread,
   startSchedulerWorker,
 } from './inbox.js';
+import {
+  createPaymentLink,
+  evaluateCodOrderRisk,
+  markPaymentLinkPaid,
+  recordBuyerRiskOutcome,
+} from './payments.js';
 import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
 import {
   dispatchAlert,
@@ -359,7 +365,16 @@ export function createApp(options = {}) {
     const db = getDb();
     const mkt = effectiveMarketConfig();
     const langMode = getSetting('lang_mode', 'en');
-    const orders = plainAll(db.prepare('SELECT * FROM cod_orders ORDER BY id DESC').all());
+    const orders = plainAll(db.prepare('SELECT * FROM cod_orders ORDER BY id DESC').all()).map((o) => ({
+      ...o,
+      risk: evaluateCodOrderRisk({
+        phone: o.phone,
+        customer_name: o.customer_name,
+        city: o.city,
+        amount: o.amount,
+        currency: o.currency,
+      }),
+    }));
     const products = plainAll(db.prepare('SELECT * FROM cod_products ORDER BY id ASC').all());
     const threadId = String(req.query.thread_id || orders[0]?.order_code || 'ORD-1042');
     const messages = getMessages('cod', threadId);
@@ -2271,6 +2286,104 @@ export function createApp(options = {}) {
     if (!result.ok) return sendError(res, 404, 'Pending job not found', 'NOT_FOUND');
     res.json({ ok: true });
   });
+
+  // ==================== PHASE 5B: PAYMENT LINKS & ANTI-RTO RISK SHIELD ====================
+  app.get('/api/payments/state', (_req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const links = plainAll(db.prepare('SELECT * FROM payment_links ORDER BY id DESC').all());
+    const riskProfiles = plainAll(db.prepare('SELECT * FROM buyer_risk_profiles ORDER BY risk_score DESC, id DESC').all());
+    const collectedAmount = links.filter((l) => l.status === 'Paid').reduce((s, l) => s + Number(l.deposit_amount || 0), 0);
+    const pendingAmount = links.filter((l) => l.status === 'Pending').reduce((s, l) => s + Number(l.deposit_amount || 0), 0);
+
+    res.json({
+      ok: true,
+      market: mkt,
+      links,
+      risk_profiles: riskProfiles,
+      kpis: {
+        collected_amount: collectedAmount,
+        pending_amount: pendingAmount,
+        high_risk_buyers: riskProfiles.filter((p) => p.risk_tier === 'High Risk').length,
+        total_links: links.length,
+      },
+    });
+  });
+
+  app.post(
+    '/api/payments/create',
+    validateMiddleware({
+      niche: { type: 'string', required: true },
+      customer_name: { type: 'string', required: true, minLen: 2, maxLen: 100 },
+      title: { type: 'string', required: true, minLen: 2, maxLen: 140 },
+      total_amount: { type: 'number', min: 1 },
+      deposit_amount: { type: 'number', min: 1 },
+    }),
+    (req, res) => {
+      const body = req.body || {};
+      const link = createPaymentLink({
+        niche: body.niche,
+        thread_id: String(body.thread_id || ''),
+        customer_name: body.customer_name,
+        phone: String(body.phone || effectiveMarketConfig().phone_placeholder),
+        title: body.title,
+        total_amount: Number(body.total_amount || 5000),
+        deposit_amount: Number(body.deposit_amount || 500),
+        currency: String(body.currency || ''),
+        gateway: String(body.gateway || ''),
+        send_to_chat: body.send_to_chat !== false,
+      });
+      res.json({ ok: true, link });
+    }
+  );
+
+  app.post(
+    '/api/payments/webhook',
+    validateMiddleware({
+      link_code: { type: 'string', required: true, minLen: 3, maxLen: 40 },
+    }),
+    (req, res) => {
+      const result = markPaymentLinkPaid(String(req.body.link_code || ''), String(req.body.source || 'gateway.webhook'));
+      if (result.error) return sendError(res, 404, result.error, 'NOT_FOUND');
+      res.json(result);
+    }
+  );
+
+  app.post(
+    '/api/payments/risk-check',
+    validateMiddleware({
+      phone: { type: 'string', required: true, minLen: 5, maxLen: 30 },
+      amount: { type: 'number', min: 0 },
+    }),
+    (req, res) => {
+      const mkt = effectiveMarketConfig();
+      const risk = evaluateCodOrderRisk({
+        phone: req.body.phone,
+        customer_name: String(req.body.customer_name || ''),
+        city: String(req.body.city || mkt.cod_cities[0]),
+        amount: Number(req.body.amount || 0),
+        currency: String(req.body.currency || mkt.currency),
+      });
+      res.json({ ok: true, risk });
+    }
+  );
+
+  app.post(
+    '/api/payments/risk-flag',
+    validateMiddleware({
+      phone: { type: 'string', required: true, minLen: 5, maxLen: 30 },
+      outcome: { type: 'string', required: true, enum: ['rto', 'delivered', 'trust'] },
+    }),
+    (req, res) => {
+      const updated = recordBuyerRiskOutcome(
+        req.body.phone,
+        String(req.body.customer_name || 'Buyer'),
+        req.body.outcome,
+        String(req.body.reason || '')
+      );
+      res.json({ ok: true, risk: updated });
+    }
+  );
 
   // Consistent 404 & Error Handling on /api/*
   app.use('/api', (_req, res) => {

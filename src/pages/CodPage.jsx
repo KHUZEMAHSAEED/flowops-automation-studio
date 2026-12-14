@@ -187,6 +187,17 @@ export default function CodPage({ agencyName, refreshKey, onToast }) {
                 <button type="button" className="btn btn-warn" onClick={() => placeOrder(true)}>
                   Simulate Abandoned Cart
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => {
+                    setCustomerName('Kamran Repeat-RTO');
+                    setPhone(state.market.mode === 'pk' ? '+92 311 0009911' : '+971 50 0009911');
+                    onToast('Loaded flagged repeat-RTO phone (+2 returns) — submit COD Order to test Anti-RTO Deposit Gate');
+                  }}
+                >
+                  Load Risky Buyer
+                </button>
               </div>
             </form>
           </div>
@@ -288,6 +299,21 @@ export default function CodPage({ agencyName, refreshKey, onToast }) {
                         </td>
                         <td>
                           <span className={statusBadgeClass(o.status)}>{o.status}</span>
+                          {o.risk && (
+                            <div style={{ marginTop: '0.2rem' }}>
+                              <span
+                                className={
+                                  o.risk.risk_tier === 'High Risk'
+                                    ? 'badge badge-danger'
+                                    : o.risk.risk_tier === 'Medium'
+                                      ? 'badge badge-warn'
+                                      : 'badge badge-success'
+                                }
+                              >
+                                Risk: {o.risk.risk_tier} ({o.risk.risk_score})
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td onClick={(e) => e.stopPropagation()}>
                           {canDispatch ? (

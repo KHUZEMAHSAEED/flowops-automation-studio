@@ -640,6 +640,49 @@ try {
   const runSummary = await req('POST', '/api/scheduler/run-due', { force_all: false });
   assert.ok(runSummary.executed_count >= 2, 'Expected due JOB-101 and JOB-102 to execute automatically');
 
+  // 3m. Phase 5B: Payment Links & Anti-RTO Risk Shield
+  const payInit = await req('GET', '/api/payments/state');
+  assert.ok(payInit.links.length >= 2);
+  assert.ok(payInit.kpis.high_risk_buyers >= 1);
+
+  const highRiskCheck = await req('POST', '/api/payments/risk-check', { phone: '+92 311 0009911', amount: 4500 });
+  assert.equal(highRiskCheck.risk.risk_tier, 'High Risk');
+  assert.equal(highRiskCheck.risk.require_deposit, true);
+
+  // Repeat-RTO buyer places a COD order -> confirming requires Anti-RTO deposit link first
+  const riskyOrder = await req('POST', '/api/cod/orders', {
+    product_id: 1,
+    customer_name: 'Kamran Repeat-RTO',
+    phone: '+92 311 0009911',
+    city: 'Lahore',
+  });
+  const confirmGate = await req('POST', '/api/cod/messages', {
+    thread_id: riskyOrder.order_code,
+    text: 'Confirm',
+    button_id: `confirm_order:${riskyOrder.order_code}`,
+  });
+  assert.equal(confirmGate.result.status, 'awaiting_deposit');
+  const gateLinkCode = confirmGate.result.link.link_code;
+
+  // Paying deposit webhook promotes order to COD-Confirmed
+  await req('POST', '/api/payments/webhook', { link_code: gateLinkCode });
+  const codAfterDeposit = await req('GET', `/api/cod/state?thread_id=${riskyOrder.order_code}`);
+  const ordAfterDep = codAfterDeposit.orders.find((o) => o.order_code === riskyOrder.order_code);
+  assert.equal(ordAfterDep.status, 'COD-Confirmed');
+  assert.ok(ordAfterDep.risk && ordAfterDep.risk.risk_tier);
+
+  // Create direct deposit link on Salon thread & verify
+  const salonLink = await req('POST', '/api/payments/create', {
+    niche: 'salon',
+    thread_id: 'SALON-DEMO',
+    customer_name: 'Hina Bridal',
+    title: 'Bridal Hold Deposit',
+    total_amount: 18500,
+    deposit_amount: 3000,
+  });
+  await req('POST', '/api/payments/risk-flag', { phone: '+92 399 1110002', customer_name: 'Test Buyer', outcome: 'rto' });
+  await req('POST', '/api/payments/webhook', { link_code: salonLink.link.link_code });
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');
@@ -691,6 +734,8 @@ try {
   assert.equal(wsReset.active_workspace_id, 1);
   const schedReset = await req('GET', '/api/scheduler/jobs');
   assert.equal(schedReset.jobs.length, 3);
+  const payReset = await req('GET', '/api/payments/state');
+  assert.equal(payReset.links.length, 2);
 
   console.log('ALL_NODE_EXPRESS_API_TESTS_PASSED');
 } finally {

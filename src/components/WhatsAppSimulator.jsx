@@ -281,6 +281,29 @@ function RichCard({ card }) {
     );
   }
 
+  if (card.type === 'payment_link') {
+    const isPaid = card.status === 'Paid';
+    return (
+      <div className="wa-card" style={{ borderLeft: `3px solid ${isPaid ? '#16a34a' : '#d97706'}` }}>
+        <div className="wa-card-top">
+          <span className={isPaid ? 'badge badge-success' : 'badge badge-warn'}>
+            {isPaid ? 'DEPOSIT PAID' : 'PAYMENT LINK'}
+          </span>
+          <code>#{card.link_code}</code>
+        </div>
+        <div style={{ fontSize: '0.78rem', fontWeight: 700, marginTop: '0.25rem' }}>{card.title}</div>
+        <div style={{ fontSize: '0.75rem', marginTop: '0.15rem' }}>
+          Deposit: <strong>{card.deposit_amount}</strong> · {card.gateway}
+        </div>
+        {card.pay_url && (
+          <div className="muted" style={{ fontSize: '0.7rem', marginTop: '0.15rem', wordBreak: 'break-all' }}>
+            {card.pay_url}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return null;
 }
 

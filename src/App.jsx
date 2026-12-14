@@ -13,13 +13,14 @@ import SchoolPage from './pages/SchoolPage.jsx';
 import ToolsPage from './pages/ToolsPage.jsx';
 import ConnectorsPage from './pages/ConnectorsPage.jsx';
 import InboxPage from './pages/InboxPage.jsx';
+import PaymentsPage from './pages/PaymentsPage.jsx';
 import AnalyticsPage from './pages/AnalyticsPage.jsx';
 import WorkspacesPage from './pages/WorkspacesPage.jsx';
 import BlueprintsPage from './pages/BlueprintsPage.jsx';
 import SharePreview from './components/SharePreview.jsx';
 import TourOverlay from './components/TourOverlay.jsx';
 
-const VALID_ROUTES = ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'connectors', 'inbox', 'analytics', 'workspaces', 'blueprints'];
+const VALID_ROUTES = ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'connectors', 'inbox', 'payments', 'analytics', 'workspaces', 'blueprints'];
 
 function readRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '');
@@ -146,6 +147,9 @@ export default function App() {
               <button type="button" className={`nav-link ${route === 'inbox' ? 'active' : ''}`} onClick={() => navigate('inbox')}>
                 Inbox
               </button>
+              <button type="button" className={`nav-link ${route === 'payments' ? 'active' : ''}`} onClick={() => navigate('payments')}>
+                Pay &amp; Risk
+              </button>
               <button type="button" className={`nav-link ${route === 'analytics' ? 'active' : ''}`} onClick={() => navigate('analytics')}>
                 Analytics
               </button>
@@ -221,6 +225,7 @@ export default function App() {
         {route === 'tools' && <ToolsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'connectors' && <ConnectorsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'inbox' && <InboxPage refreshKey={refreshKey} onToast={showToastMsg} />}
+        {route === 'payments' && <PaymentsPage refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'analytics' && <AnalyticsPage refreshKey={refreshKey} onNavigate={navigate} />}
         {route === 'workspaces' && (
           <WorkspacesPage

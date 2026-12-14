@@ -14,6 +14,7 @@ import {
 import { searchKnowledgeBase } from './kb.js';
 import { trackParcel } from './couriers.js';
 import { dispatchAlert } from './connectors.js';
+import { createPaymentLink, evaluateCodOrderRisk, markPaymentLinkPaid, recordBuyerRiskOutcome } from './payments.js';
 
 async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt) {
   const hits = searchKnowledgeBase(niche, queryText, 2);
@@ -193,7 +194,70 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
     lastMeta = {};
   }
 
+  if (buttonId.startsWith('pay_link:')) {
+    const linkCode = buttonId.slice('pay_link:'.length);
+    const payRes = markPaymentLinkPaid(linkCode, 'whatsapp.button_click');
+    if (payRes.error) return { error: payRes.error };
+    return { status: 'paid', link: payRes.link, reply: 'Payment verified!' };
+  }
+
   if (buttonId.startsWith('confirm_order:')) {
+    const paidDeposit = db
+      .prepare("SELECT * FROM payment_links WHERE niche = 'cod' AND thread_id = ? AND status = 'Paid'")
+      .get(orderCode);
+    const risk = evaluateCodOrderRisk({
+      phone: order.phone,
+      customer_name: order.customer_name,
+      city: order.city,
+      amount: order.amount,
+      currency: order.currency,
+    });
+
+    if (risk.require_deposit && !paidDeposit) {
+      db.prepare("UPDATE cod_orders SET status = 'Awaiting Deposit' WHERE order_code = ?").run(orderCode);
+      const link = createPaymentLink({
+        niche: 'cod',
+        thread_id: orderCode,
+        customer_name: order.customer_name,
+        phone: order.phone,
+        title: `COD Anti-RTO Shipping Deposit (#${orderCode})`,
+        total_amount: order.amount,
+        deposit_amount: risk.deposit_amount,
+        currency: order.currency,
+        send_to_chat: false,
+      });
+      const depFmt = formatMoney(link.deposit_amount, link.currency);
+      const totFmt = formatMoney(link.total_amount, link.currency);
+      reply =
+        langMode === 'ur-script'
+          ? `آرڈر **#${orderCode}** کی حتمی روانگی سے قبل **Anti-RTO تحفظ** کے تحت صرف **${depFmt}** شپنگ ایڈوانس درکار ہے (باقی رقم کیش آن ڈیلیوری ہوگی)۔ وجہ: ${risk.reason}`
+          : isUr
+            ? `Order **#${orderCode}** ko dispatch karne se pehle **Anti-RTO Verification** ke liye sirf **${depFmt}** advance deposit required hai (${risk.reason}). Baqi cash par deliver hoga:`
+            : `To protect against repeat COD returns (*${risk.reason}*), Order **#${orderCode}** requires a quick **${depFmt}** shipping deposit *(balance Cash on Delivery of ${totFmt})*. Complete below to dispatch immediately:`;
+      buttons = [{ id: `pay_link:${link.link_code}`, label: `Pay ${depFmt} Deposit (${link.gateway.split(' ')[0]})` }];
+      meta = {
+        card: {
+          type: 'payment_link',
+          link_code: link.link_code,
+          title: link.title,
+          deposit_amount: depFmt,
+          total_amount: totFmt,
+          gateway: link.gateway,
+          pay_url: link.pay_url,
+          status: 'Pending',
+        },
+      };
+      logWebhook('cod', 'cod.anti_rto_deposit_requested', 'outbound', {
+        order_code: orderCode,
+        risk_score: risk.risk_score,
+        risk_tier: risk.risk_tier,
+        deposit_amount: link.deposit_amount,
+        link_code: link.link_code,
+      });
+      reply = addLocalizedBotMessage('cod', orderCode, reply, buttons, meta);
+      return { status: 'awaiting_deposit', risk, link, reply };
+    }
+
     const tracking =
       order.tracking_code === 'PENDING' || order.tracking_code === 'CART-DROP'
         ? (mode === 'pk' ? 'PX-' : 'AX-') + randomInt(100000, 999999)
@@ -223,6 +287,7 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
   } else if (buttonId.startsWith('cancel_order:')) {
     const saved = mkt.cod_rto_cost;
     db.prepare("UPDATE cod_orders SET status = 'Cancelled (Saved RTO)', rto_saved = ? WHERE order_code = ?").run(saved, orderCode);
+    recordBuyerRiskOutcome(order.phone, order.customer_name, 'rto', `Cancelled COD order #${orderCode}`);
     reply = isUr
       ? `Order **#${orderCode}** dispatch se pehle hi **cancel** kar diya gaya hai — parcel nahi bheja jayega.\n\n(Store Fayda: ${formatMoney(saved, order.currency)} return courier charges bach gaye!) Wajah bata sakte hain?`
       : `Order #${orderCode} has been **cancelled before dispatch** — no parcel will be shipped.\n\n(Store Owner Impact: Saved ${formatMoney(saved, order.currency)} in two-way return courier fees!) Could you share why you cancelled so we can improve?`;
