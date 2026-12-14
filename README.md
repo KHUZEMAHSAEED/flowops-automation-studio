@@ -122,6 +122,13 @@ Seven high-intent niches were designed with clear offers, pricing tiers, workflo
 * **Broadcast Campaigns:** Segments contacts across SQLite (`broadcast_campaigns`), dispatches templated offers, and tracks the Sent → Delivered → Read → Replied → Converted funnel.
 * Extended ROI Calculator, 1-Click Proposal Generator, 30-Second Prospect Rebrander, n8n Blueprints, Sales Call Cheat Sheet, and English/Roman Urdu support across all 7 niches.
 
+### Phase 5: Real-World Connectors & Integrations (Phase 2 Build)
+* **Meta WhatsApp Cloud API Connector (`server/connectors.js`):** Added `GET /api/webhooks/whatsapp` (challenge verify token handshake) and `POST /api/webhooks/whatsapp` (HMAC-SHA256 `X-Hub-Signature-256` verification via `node:crypto`, parsing text & interactive button payloads into active bot threads) plus outbound `sendWhatsAppOutbound()` supporting zero-key offline Mock Mode and live Graph API v20.0.
+* **Inbound E-Commerce & Lead Ad Webhooks:** Added `POST /api/webhooks/shopify-order`, `POST /api/webhooks/woocommerce-order` (both creating live `cod_orders` and firing WhatsApp confirmation prompts), and `POST /api/webhooks/meta-lead` (routing instant form leads to Real Estate or Agency Speed-to-Lead threads).
+* **Escalation Alerts (`dispatchAlert`):** Automatically forwards **Hot Leads**, **Human Handoff**, and **Medical Guardrail** events from all 7 bots to **Slack**, **Discord**, **Telegram Bot API**, or offline audit logs.
+* **Courier Tracking Adapter Interface (`server/couriers.js`):** Uniform `trackParcel()` interface for **PostEx COD**, **TCS Express**, **Leopards Courier**, and **Aramex Express** wired into COD tracking replies, enriched WhatsApp tracking cards (current hub & ETA), and live API testing.
+* **Google Sheets / CRM CSV Exports:** Added `GET /api/export/csv?dataset=...` exporting RFC-4180 CSV across all 7 niche tables (`cod_orders`, `clinic_appointments`, `agency_leads`, `realestate_leads`, `restaurant_orders`, `salon_bookings`, `school_inquiries`), plus `ConnectorsPage.jsx` UI and `Export Orders CSV` button in COD Ops.
+
 ---
 
 ## 3. Repository Structure
@@ -140,6 +147,8 @@ d:\laragon\www\ideas\
 │   ├── db.js                         # node:sqlite schema, seeding & prospect overrides
 │   ├── aiEngine.js                   # 7 niche bots, follow-up dispatcher & LLM caller
 │   ├── kb.js                         # Pure-JS Okapi BM25 retrieval engine
+│   ├── connectors.js                 # WhatsApp Cloud API, Slack/Discord/TG alerts & CSV export
+│   ├── couriers.js                   # PostEx, TCS, Leopards & Aramex tracking adapter interface
 │   └── test.js                       # End-to-end API & workflow integration tests
 └── src/
     ├── main.jsx                      # React root mount
@@ -163,6 +172,7 @@ d:\laragon\www\ideas\
         ├── SalonPage.jsx             # Niche 6: Salon & Spa Booking Bot
         ├── SchoolPage.jsx            # Niche 7: School Admissions Inquiry & Tour Bot
         ├── ToolsPage.jsx             # Knowledge Base (BM25), Follow-Ups & Broadcasts
+        ├── ConnectorsPage.jsx        # WhatsApp Cloud API, Inbound Webhooks, Couriers, Alerts & CSV
         └── BlueprintsPage.jsx        # Copyable n8n workflow JSON skeletons
 ```
 
@@ -194,6 +204,7 @@ d:\laragon\www\ideas\
 | `knowledge_docs` | Uploaded/pasted client FAQs & policies (`doc_code`, `niche`, `title`, `content`) indexed by BM25. |
 | `followup_sequences` | `+1h`/`+24h`/`+3d` lead sequences (`seq_code`, `niche`, `thread_id`, `current_step`, `status`, `history_json`). |
 | `broadcast_campaigns` | Segmented WhatsApp broadcasts and delivery/read/reply/conversion funnel counters. |
+| `connector_events` | Audit trail for WhatsApp Cloud API, Shopify/Woo/Meta webhooks, Courier tracking, Alerts & CSV exports. |
 
 ---
 
@@ -243,6 +254,13 @@ d:\laragon\www\ideas\
   * `GET /api/kb/docs`, `POST /api/kb/docs`, `DELETE /api/kb/docs/:id`, `POST /api/kb/search` — Manage FAQs & run offline BM25 retrieval.
   * `GET /api/followups/state`, `POST /api/followups/enroll`, `POST /api/followups/trigger`, `POST /api/followups/simulate-reply` — Manage `+1h / +24h / +3d` sequences with auto-stop on reply.
   * `GET /api/broadcasts/state`, `POST /api/broadcasts`, `POST /api/broadcasts/advance` — Segmented WhatsApp offer broadcasts and conversion funnel.
+* **Real-World Connectors & Exports (Phase 2):**
+  * `GET /api/connectors/state`, `POST /api/connectors/settings` — Configure WhatsApp Cloud API, Alert provider (Mock/Slack/Discord/Telegram), and Courier adapter mode.
+  * `POST /api/connectors/test-alert`, `POST /api/connectors/send-whatsapp` — Trigger escalation test alerts or outbound WhatsApp messages.
+  * `GET /api/webhooks/whatsapp`, `POST /api/webhooks/whatsapp` — Meta WhatsApp Cloud API verify handshake & HMAC-SHA256 webhook router.
+  * `POST /api/webhooks/shopify-order`, `POST /api/webhooks/woocommerce-order`, `POST /api/webhooks/meta-lead` — Inbound e-commerce order and Meta Lead Ad ingest endpoints.
+  * `GET /api/couriers/list`, `POST /api/couriers/track` — Courier adapter discovery & parcel tracking across PostEx, TCS, Leopards, and Aramex.
+  * `GET /api/export/csv?dataset=...` — Download CSV for any of the 7 niche datasets.
 
 ---
 
@@ -271,14 +289,14 @@ npm run dev
 ```bash
 npm test
 ```
-Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Prospect Rebranding, Roman Urdu replies, rich WhatsApp cards, and full reset/market toggling.
+Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Meta WhatsApp Cloud API challenge & HMAC-SHA256 webhooks, Shopify/WooCommerce/Meta Lead inbound webhooks, 4 Courier tracking adapters, Escalation Alerts, CSV exports across all 7 tables, Prospect Rebranding, Roman Urdu replies, rich WhatsApp cards, and full reset/market toggling.
 
 ### Optional Live AI Mode
-Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored locally in `data/demo.sqlite`).
+Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored locally in `data/demo.sqlite`). Inside **Connectors**, you can optionally switch WhatsApp Cloud API, Slack/Discord/Telegram Alerts, or Couriers from offline **Mock Mode** to live API credentials at any time.
 
 ---
 
-## 7. Future Roadmap (When Live API Access Is Ready)
-* **Meta WhatsApp Cloud API Connector:** Add `GET/POST /api/webhooks/whatsapp` so test orders and clinic bookings message real phones and sync button taps back live.
-* **External Inbound Webhooks:** Add `/api/webhooks/shopify-order` and `/api/webhooks/meta-lead` (exposed via `ngrok` or Cloudflare Tunnel) to connect real client stores and ad accounts.
-* **Live Team Alerts:** Forward `Hot` agency leads, `Human Handoff`, and `Medical Guardrail` alerts to Slack, Discord, or Telegram webhooks.
+## 7. Next Phase Roadmap (Phase 3: Product & Client-Readiness)
+* **Multi-Tenant Workspaces & Auth:** Login + isolated workspaces per agency prospect, plus shareable read-only prospect links and guided tour mode.
+* **Analytics Dashboard & Proposal Upgrades:** Conversion/RTO/revenue charts, Basic/Pro/Premium package tiers, one-click PDF quote numbering, and terms.
+* **Native Urdu (`اردو`) RTL + Voice/Image Simulation & n8n Export:** RTL native Urdu toggle, simulated voice notes / payment screenshots, and downloadable importable n8n JSON blueprints matching real `/api/webhooks/*` routes.
