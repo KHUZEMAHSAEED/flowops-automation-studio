@@ -419,6 +419,118 @@ try {
     assert.ok(lines.length >= 2, `Expected header + data rows for ${ds}`);
   }
 
+  // 3j. Phase 3 Product & Client-Readiness: Auth/Workspaces, Share Link, Analytics, Urdu RTL, Media, n8n Export
+  const badLogin = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'demo@flowops.pk', password: 'wrong' }),
+  });
+  assert.equal(badLogin.status, 401);
+
+  const loginRes = await req('POST', '/api/auth/login', { email: 'demo@flowops.pk', password: 'flowops123' });
+  assert.ok(loginRes.token);
+  assert.equal(loginRes.user.email, 'demo@flowops.pk');
+  assert.ok(loginRes.workspaces.length >= 3);
+
+  const meRes = await fetch(`${base}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${loginRes.token}` },
+  });
+  assert.equal(meRes.status, 200);
+  const meJson = await meRes.json();
+  assert.equal(meJson.user.email, 'demo@flowops.pk');
+
+  // Register a second user with a private workspace & assert tenant isolation
+  const regUser = await req('POST', '/api/auth/register', {
+    email: 'partner@lahore.pk',
+    password: 'secret123',
+    name: 'Partner User',
+    workspace_name: 'Private Lahore Demo',
+  });
+  assert.ok(regUser.token);
+  assert.equal(regUser.workspace.is_private, true);
+
+  // Admin user A (different owner) must be denied switching to User B's private workspace
+  const forbiddenSwitch = await fetch(`${base}/api/workspaces/switch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginRes.token}` },
+    body: JSON.stringify({ workspace_id: regUser.workspace.id }),
+  });
+  assert.equal(forbiddenSwitch.status, 403);
+
+  // User B with their own JWT CAN switch to their private workspace
+  const ownSwitch = await fetch(`${base}/api/workspaces/switch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${regUser.token}` },
+    body: JSON.stringify({ workspace_id: regUser.workspace.id }),
+  });
+  assert.equal(ownSwitch.status, 200);
+
+  // Switch to seeded Khaas workspace & rotate share token
+  const swKhaas = await req('POST', '/api/workspaces/switch', { slug: 'khaas-apparel-pk' });
+  assert.equal(swKhaas.market.cod_store_name, 'Khaas Studio PK');
+  const rotated = await req('POST', '/api/workspaces/rotate-share', { workspace_id: swKhaas.workspace.id });
+  assert.ok(rotated.share_token);
+
+  // Shareable read-only prospect preview endpoint
+  const badShare = await fetch(`${base}/api/share/does-not-exist-xyz`);
+  assert.equal(badShare.status, 404);
+  const shareBundle = await req('GET', `/api/share/${rotated.share_token}`);
+  assert.equal(shareBundle.read_only, true);
+  assert.equal(shareBundle.workspace.name, 'Khaas Apparel & Bridal Salon');
+  assert.equal(shareBundle.analytics.niche_breakdown.length, 7);
+  assert.ok(shareBundle.sample_chats.length >= 3);
+
+  // Analytics overview endpoint
+  const analytics = await req('GET', '/api/analytics/overview');
+  assert.ok(analytics.kpis.avg_response_seconds > 0);
+  assert.equal(analytics.niche_breakdown.length, 7);
+  assert.equal(analytics.funnel.length, 5);
+
+  // Native Urdu script (ur-script) toggle + Voice Note & Image Simulation
+  const urScriptToggle = await req('POST', '/api/lang/toggle', { mode: 'ur-script' });
+  assert.equal(urScriptToggle.lang_mode, 'ur-script');
+
+  const voiceUnclear = await req('POST', '/api/cod/messages', {
+    thread_id: 'ORD-1042',
+    media_type: 'audio',
+    duration: '0:05',
+    transcript: '',
+  });
+  assert.equal(voiceUnclear.result.media_handled, 'audio_fallback');
+  assert.ok(/[\u0600-\u06FF]/.test(voiceUnclear.result.reply), 'Expected native Urdu script reply');
+
+  const payImg = await req('POST', '/api/media/simulate', {
+    niche: 'cod',
+    thread_id: 'ORD-1042',
+    media_type: 'image',
+    media_label: 'Easypaisa Payment Receipt.jpg',
+    caption: 'Paid via Easypaisa',
+  });
+  assert.equal(payImg.result.media_handled, 'image');
+  assert.ok(/[\u0600-\u06FF]/.test(payImg.result.reply));
+
+  const rxImg = await req('POST', '/api/clinic/messages', {
+    thread_id: 'CLINIC-DEMO',
+    media_type: 'image',
+    media_label: 'Clinic Prescription Photo.jpg',
+    caption: 'Doctor prescription',
+  });
+  assert.equal(rxImg.result.status, 'guardrail_handoff');
+
+  // Cycling from ur-script loops back to en cleanly
+  const backEn = await req('POST', '/api/lang/toggle');
+  assert.equal(backEn.lang_mode, 'en');
+
+  // Importable n8n blueprints matching live endpoints
+  const bpList = await req('GET', '/api/blueprints/export?niche=all');
+  assert.equal(bpList.blueprints.length, 8);
+  const codDl = await fetch(`${base}/api/blueprints/export?niche=cod&download=1`);
+  assert.equal(codDl.status, 200);
+  assert.ok((codDl.headers.get('content-disposition') || '').includes('flowops-cod-n8n.json'));
+  const parsedWorkflow = JSON.parse(await codDl.text());
+  assert.ok(Array.isArray(parsedWorkflow.nodes) && parsedWorkflow.connections);
+  assert.ok(JSON.stringify(parsedWorkflow).includes('/api/webhooks/shopify-order'));
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');
@@ -465,6 +577,9 @@ try {
   const connReset = await req('GET', '/api/connectors/state');
   assert.equal(connReset.events.length, 2);
   assert.equal(connReset.settings.wa_app_secret_set, false);
+  const wsReset = await req('GET', '/api/workspaces');
+  assert.equal(wsReset.workspaces.length, 3);
+  assert.equal(wsReset.active_workspace_id, 1);
 
   console.log('ALL_NODE_EXPRESS_API_TESTS_PASSED');
 } finally {

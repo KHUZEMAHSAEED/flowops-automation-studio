@@ -49,8 +49,9 @@ export default function RestaurantPage({ agencyName, refreshKey, onToast }) {
     await load(res.order_code);
   }
 
-  async function sendText(text) {
-    await apiPost('/api/restaurant/messages', { thread_id: activeThread, text });
+  async function sendText(input) {
+    const payload = typeof input === 'string' ? { thread_id: activeThread, text: input } : { thread_id: activeThread, ...input };
+    await apiPost('/api/restaurant/messages', payload);
     await load(activeThread);
   }
 

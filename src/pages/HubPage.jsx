@@ -23,10 +23,10 @@ export default function HubPage({ onNavigate, refreshKey }) {
           border: 'none',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap' }}>
+        <div data-tour="hub-hero" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap' }}>
           <div style={{ maxWidth: '720px' }}>
             <span className="badge" style={{ background: 'rgba(20,184,166,0.22)', color: '#5eead4', marginBottom: '0.5rem' }}>
-              LIVE CLIENT DEMO SUITE · {hub.market.label} · {hub.settings.lang_mode === 'ur' ? 'ROMAN URDU' : 'ENGLISH'}
+              LIVE CLIENT DEMO SUITE · {hub.market.label} · {hub.settings.lang_mode === 'ur-script' ? 'اردو (RTL)' : hub.settings.lang_mode === 'ur' ? 'ROMAN URDU' : 'ENGLISH'}
               {hub.market.is_rebranded ? ` · REBRANDED: ${hub.market.cod_store_name}` : ''}
             </span>
             <h1 style={{ margin: '0.25rem 0 0.5rem', fontSize: '1.7rem', lineHeight: 1.25 }}>
@@ -79,6 +79,12 @@ export default function HubPage({ onNavigate, refreshKey }) {
           </button>
           <button type="button" className="btn btn-outline btn-sm" onClick={() => onNavigate('connectors')}>
             Phase 2 Connectors →
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => onNavigate('analytics')}>
+            Analytics &amp; ROI →
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => onNavigate('workspaces')}>
+            Workspaces &amp; Share →
           </button>
         </div>
       </div>

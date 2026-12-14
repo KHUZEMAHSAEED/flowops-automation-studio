@@ -262,6 +262,25 @@ function RichCard({ card }) {
     );
   }
 
+  if (card.type === 'media_ack') {
+    return (
+      <div className="wa-card" style={{ borderLeft: '3px solid #0284c7' }}>
+        <div className="wa-card-top">
+          <span className="badge badge-info">
+            {card.media_type === 'audio' ? 'VOICE MEDIA' : 'PHOTO MEDIA'}
+          </span>
+          <strong style={{ fontSize: '0.72rem' }}>{card.status}</strong>
+        </div>
+        <div style={{ fontSize: '0.77rem', fontWeight: 700, marginTop: '0.25rem' }}>{card.label}</div>
+        {card.detail && (
+          <div className="muted" style={{ fontSize: '0.72rem', marginTop: '0.15rem' }}>
+            &ldquo;{card.detail}&rdquo;
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return null;
 }
 
@@ -279,6 +298,9 @@ export default function WhatsAppSimulator({
 }) {
   const [text, setText] = useState('');
   const [typing, setTyping] = useState(false);
+  const [mediaDrawer, setMediaDrawer] = useState(null);
+  const [voiceTranscript, setVoiceTranscript] = useState('Assalam-o-Alaikum, confirm my order and tell me where my parcel is');
+  const [voiceDuration, setVoiceDuration] = useState('0:09');
   const listRef = useRef(null);
 
   useEffect(() => {
@@ -303,6 +325,27 @@ export default function WhatsAppSimulator({
     if (!trimmed || typing) return;
     setText('');
     await runWithTyping(() => onSendText(trimmed));
+  }
+
+  async function sendMediaPayload(payload) {
+    if (typing) return;
+    setMediaDrawer(null);
+    await runWithTyping(() => onSendText(payload));
+  }
+
+  function handleLocalImagePick(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      sendMediaPayload({
+        media_type: 'image',
+        media_label: file.name,
+        caption: file.name,
+        preview_url: typeof reader.result === 'string' && reader.result.length < 90000 ? reader.result : '',
+      });
+    };
+    reader.readAsDataURL(file);
   }
 
   return (
@@ -332,6 +375,22 @@ export default function WhatsAppSimulator({
             const lines = String(m.body || '').split('\n');
             return (
               <div key={m.id} className={`wa-msg ${m.sender}`}>
+                {m.meta?.media?.type === 'audio' && (
+                  <div className="wa-media-audio">
+                    <span className="wa-audio-play">▶</span>
+                    <span className="wa-audio-bars">||||| |||| ||| |||||</span>
+                    <span style={{ fontSize: '0.7rem', fontWeight: 700 }}>{m.meta.media.duration || '0:09'}</span>
+                  </div>
+                )}
+                {m.meta?.media?.type === 'image' && (
+                  <div className="wa-media-image">
+                    {m.meta.media.preview_url ? (
+                      <img src={m.meta.media.preview_url} alt={m.meta.media.label || 'Attachment'} style={{ maxWidth: '100%', borderRadius: 6, maxHeight: 130, display: 'block' }} />
+                    ) : (
+                      <div style={{ fontSize: '0.76rem', fontWeight: 700 }}>[Photo: {m.meta.media.label || 'Attachment'}]</div>
+                    )}
+                  </div>
+                )}
                 <div>
                   {lines.map((line, idx) => (
                     <React.Fragment key={idx}>
@@ -392,7 +451,97 @@ export default function WhatsAppSimulator({
         </div>
       )}
 
+      {mediaDrawer === 'audio' && (
+        <div style={{ background: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '0.55rem 0.65rem', fontSize: '0.78rem' }}>
+          <div style={{ fontWeight: 700, marginBottom: '0.35rem', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Simulate Voice Note ({voiceDuration})</span>
+            <button type="button" className="btn btn-outline btn-xs" onClick={() => setMediaDrawer(null)}>
+              Close
+            </button>
+          </div>
+          <input
+            type="text"
+            value={voiceTranscript}
+            onChange={(e) => setVoiceTranscript(e.target.value)}
+            placeholder="Simulated voice transcript (leave empty for unclear audio fallback)"
+            style={{ width: '100%', marginBottom: '0.4rem', padding: '0.35rem 0.5rem', border: '1px solid var(--border)', borderRadius: 6 }}
+          />
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => sendMediaPayload({ media_type: 'audio', duration: voiceDuration, transcript: voiceTranscript })}
+            >
+              Send Simulated Voice Note
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-xs"
+              onClick={() => {
+                setVoiceDuration('0:05');
+                sendMediaPayload({ media_type: 'audio', duration: '0:05', transcript: '' });
+              }}
+            >
+              Test Unclear Audio Fallback
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mediaDrawer === 'image' && (
+        <div style={{ background: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '0.55rem 0.65rem', fontSize: '0.78rem' }}>
+          <div style={{ fontWeight: 700, marginBottom: '0.35rem', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Simulate Photo / Document Attachment</span>
+            <button type="button" className="btn btn-outline btn-xs" onClick={() => setMediaDrawer(null)}>
+              Close
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginBottom: '0.4rem' }}>
+            <button
+              type="button"
+              className="btn btn-outline btn-xs"
+              onClick={() => sendMediaPayload({ media_type: 'image', media_label: 'Easypaisa Payment Receipt.jpg', caption: 'Paid advance transfer screenshot' })}
+            >
+              Payment Receipt
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-xs"
+              onClick={() => sendMediaPayload({ media_type: 'image', media_label: 'Clinic Prescription Photo.jpg', caption: 'Please check medicine dosage' })}
+            >
+              Prescription Photo (Guardrail)
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-xs"
+              onClick={() => sendMediaPayload({ media_type: 'image', media_label: 'Damaged Parcel Box.jpg', caption: 'Box arrived broken' })}
+            >
+              Damaged Item Photo
+            </button>
+          </div>
+          <input type="file" accept="image/*" onChange={handleLocalImagePick} style={{ fontSize: '0.74rem' }} />
+        </div>
+      )}
+
       <form className="wa-composer" onSubmit={handleSubmit}>
+        <button
+          type="button"
+          className="btn btn-outline btn-xs"
+          title="Simulate Voice Note"
+          disabled={typing}
+          onClick={() => setMediaDrawer((m) => (m === 'audio' ? null : 'audio'))}
+        >
+          Voice
+        </button>
+        <button
+          type="button"
+          className="btn btn-outline btn-xs"
+          title="Simulate Photo Attachment"
+          disabled={typing}
+          onClick={() => setMediaDrawer((m) => (m === 'image' ? null : 'image'))}
+        >
+          Photo
+        </button>
         <input
           type="text"
           value={text}

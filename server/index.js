@@ -28,6 +28,7 @@ import {
   handleAgencyMessage,
   handleClinicMessage,
   handleCodMessage,
+  handleMediaMessage,
   handleRealEstateMessage,
   handleRestaurantMessage,
   handleSalonMessage,
@@ -36,6 +37,17 @@ import {
   salonAvailableSlots,
   schoolAvailableSlots,
 } from './aiEngine.js';
+import {
+  applyWorkspaceSettings,
+  extractAuthUser,
+  hashPassword,
+  listVisibleWorkspaces,
+  sanitizeWorkspace,
+  signJwt,
+  snapshotCurrentOverrides,
+  verifyPassword,
+} from './auth.js';
+import { buildImportableBlueprints, computeAnalyticsOverview } from './analytics.js';
 import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
 import {
   dispatchAlert,
@@ -65,6 +77,27 @@ function registerTakeoverRoutes(app, prefix, niche, table, codeCol, eventPrefix)
   });
 }
 
+function registerMessageRoute(app, prefix, niche, handler, defaultThread = '') {
+  app.post(`${prefix}/messages`, async (req, res) => {
+    const body = req.body || {};
+    const tid = String(body.thread_id || defaultThread || '').trim();
+    if (!tid) return res.status(400).json({ ok: false, error: 'Missing thread_id' });
+
+    if (body.media_type) {
+      const result = await handleMediaMessage(niche, tid, body);
+      return res.json({ ok: true, result });
+    }
+
+    const text = String(body.text || '');
+    const buttonId = String(body.button_id || '');
+    if (!text && !buttonId) {
+      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
+    }
+    const result = await handler(tid, text, buttonId);
+    res.json({ ok: true, result });
+  });
+}
+
 export function createApp() {
   const app = express();
   app.use(
@@ -82,6 +115,7 @@ export function createApp() {
     const db = getDb();
     const settings = getAllSettings();
     const mkt = effectiveMarketConfig();
+    const activeWs = plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(Number(settings.active_workspace_id || 1)));
     res.json({
       ok: true,
       settings: {
@@ -90,7 +124,9 @@ export function createApp() {
         lang_mode: settings.lang_mode || 'en',
         ai_provider: settings.ai_provider,
         ai_configured: Boolean(settings.ai_api_key),
+        active_workspace_id: Number(settings.active_workspace_id || 1),
       },
+      active_workspace: sanitizeWorkspace(activeWs),
       market: mkt,
       counts: {
         cod_orders: db.prepare('SELECT COUNT(*) AS c FROM cod_orders').get().c,
@@ -115,7 +151,7 @@ export function createApp() {
     const newMarket = ['pk', 'intl'].includes(body.market_mode) ? body.market_mode : oldMarket;
     setSetting('market_mode', newMarket);
 
-    if (['en', 'ur'].includes(body.lang_mode)) {
+    if (['en', 'ur', 'ur-script'].includes(body.lang_mode)) {
       setSetting('lang_mode', body.lang_mode);
     }
     if (typeof body.agency_name === 'string' && body.agency_name.trim()) {
@@ -142,7 +178,15 @@ export function createApp() {
   });
 
   app.post('/api/lang/toggle', (req, res) => {
-    const next = getSetting('lang_mode', 'en') === 'en' ? 'ur' : 'en';
+    const requested = req.body?.mode;
+    const valid = ['en', 'ur', 'ur-script'];
+    if (valid.includes(requested)) {
+      setSetting('lang_mode', requested);
+      return res.json({ ok: true, lang_mode: requested });
+    }
+    const cur = getSetting('lang_mode', 'en');
+    const idx = valid.indexOf(cur);
+    const next = valid[(idx + 1) % valid.length];
     setSetting('lang_mode', next);
     res.json({ ok: true, lang_mode: next });
   });
@@ -242,7 +286,9 @@ export function createApp() {
   });
 
   app.post('/api/reset', (req, res) => {
-    seedDemoData(getDb(), false, true);
+    setSetting('lang_mode', 'en');
+    setSetting('market_mode', 'pk');
+    seedDemoData(getDb(), false, true, true);
     res.json({ ok: true });
   });
 
@@ -348,14 +394,7 @@ export function createApp() {
     res.json({ ok: true, order_code: orderCode });
   });
 
-  app.post('/api/cod/messages', async (req, res) => {
-    const { thread_id = '', text = '', button_id = '' } = req.body || {};
-    if (!thread_id || (!text && !button_id)) {
-      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
-    }
-    const result = await handleCodMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/cod', 'cod', handleCodMessage);
 
   app.post('/api/cod/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
@@ -476,12 +515,7 @@ export function createApp() {
     res.json({ ok: true, thread_id: threadId });
   });
 
-  app.post('/api/clinic/messages', async (req, res) => {
-    const { thread_id = 'CLINIC-DEMO', text = '', button_id = '' } = req.body || {};
-    if (!text && !button_id) return res.status(400).json({ ok: false, error: 'Empty message' });
-    const result = await handleClinicMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/clinic', 'clinic', handleClinicMessage, 'CLINIC-DEMO');
 
   app.post('/api/clinic/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
@@ -651,14 +685,7 @@ export function createApp() {
     res.json({ ok: true, client_id: newId });
   });
 
-  app.post('/api/agency/messages', async (req, res) => {
-    const { thread_id = '', text = '', button_id = '' } = req.body || {};
-    if (!thread_id || (!text && !button_id)) {
-      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
-    }
-    const result = await handleAgencyMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/agency', 'agency', handleAgencyMessage);
 
   app.post('/api/agency/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
@@ -783,14 +810,7 @@ export function createApp() {
     res.json({ ok: true, lead_code: leadCode });
   });
 
-  app.post('/api/realestate/messages', async (req, res) => {
-    const { thread_id = '', text = '', button_id = '' } = req.body || {};
-    if (!thread_id || (!text && !button_id)) {
-      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
-    }
-    const result = await handleRealEstateMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/realestate', 'realestate', handleRealEstateMessage);
 
   app.post('/api/realestate/human-reply', (req, res) => {
     const { thread_id = '', text = '' } = req.body || {};
@@ -901,14 +921,7 @@ export function createApp() {
     res.json({ ok: true, order_code: orderCode });
   });
 
-  app.post('/api/restaurant/messages', async (req, res) => {
-    const { thread_id = '', text = '', button_id = '' } = req.body || {};
-    if (!thread_id || (!text && !button_id)) {
-      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
-    }
-    const result = await handleRestaurantMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/restaurant', 'restaurant', handleRestaurantMessage);
 
   app.post('/api/restaurant/advance', (req, res) => {
     const db = getDb();
@@ -1013,12 +1026,7 @@ export function createApp() {
     res.json({ ok: true, thread_id: threadId });
   });
 
-  app.post('/api/salon/messages', async (req, res) => {
-    const { thread_id = 'SALON-DEMO', text = '', button_id = '' } = req.body || {};
-    if (!text && !button_id) return res.status(400).json({ ok: false, error: 'Empty message' });
-    const result = await handleSalonMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/salon', 'salon', handleSalonMessage, 'SALON-DEMO');
 
   app.post('/api/salon/reminder', (req, res) => {
     const db = getDb();
@@ -1124,14 +1132,7 @@ export function createApp() {
     res.json({ ok: true, inquiry_code: inquiryCode });
   });
 
-  app.post('/api/school/messages', async (req, res) => {
-    const { thread_id = '', text = '', button_id = '' } = req.body || {};
-    if (!thread_id || (!text && !button_id)) {
-      return res.status(400).json({ ok: false, error: 'Missing thread_id or message' });
-    }
-    const result = await handleSchoolMessage(String(thread_id), String(text), String(button_id));
-    res.json({ ok: true, result });
-  });
+  registerMessageRoute(app, '/api/school', 'school', handleSchoolMessage);
 
   registerTakeoverRoutes(app, '/api/school', 'school', 'school_inquiries', 'inquiry_code', 'school');
 
@@ -1618,17 +1619,27 @@ export function createApp() {
 
     let inboundText = '';
     let inboundButton = '';
+    let mediaPayload = null;
     if (msgObj?.type === 'interactive') {
       inboundButton = msgObj.interactive?.button_reply?.id || msgObj.interactive?.list_reply?.id || '';
       inboundText = msgObj.interactive?.button_reply?.title || msgObj.interactive?.list_reply?.title || inboundButton;
+    } else if (msgObj?.type === 'audio' || msgObj?.type === 'image') {
+      mediaPayload = {
+        media_type: msgObj.type,
+        media_label: msgObj.image?.caption || (msgObj.type === 'audio' ? 'WhatsApp Audio Message' : 'WhatsApp Photo'),
+        transcript: msgObj.image?.caption || String(body.transcript || '').trim(),
+        duration: String(body.duration || '0:08'),
+      };
     } else if (msgObj?.text?.body) {
       inboundText = msgObj.text.body;
+    } else if (body.media_type) {
+      mediaPayload = body;
     } else {
       inboundText = String(body.text || '').trim();
       inboundButton = String(body.button_id || '').trim();
     }
 
-    if (!inboundText && !inboundButton) {
+    if (!inboundText && !inboundButton && !mediaPayload) {
       logConnectorEvent('whatsapp', 'webhook.status_ack', 'meta-cloud-api', getSetting('wa_mode', 'mock'), 'Acknowledged (200)', {
         statuses: entryVal.statuses?.length || 0,
       });
@@ -1636,7 +1647,9 @@ export function createApp() {
     }
 
     const threadId = resolveDefaultThreadForNiche(niche, String(body.thread_id || ''));
-    const engineResult = await dispatchToNicheEngine(niche, threadId, inboundText, inboundButton);
+    const engineResult = mediaPayload
+      ? await handleMediaMessage(niche, threadId, mediaPayload)
+      : await dispatchToNicheEngine(niche, threadId, inboundText, inboundButton);
     if (engineResult?.error) {
       return res.status(404).json({ ok: false, error: engineResult.error });
     }
@@ -1792,6 +1805,247 @@ export function createApp() {
     logConnectorEvent('meta_lead', 'meta.lead.ingested', leadCode, 'webhook', 'Routed (Agency)', { lead_code: leadCode, client: client.name });
     const outbound = await sendWhatsAppOutbound({ to: phone, body: greeting, niche: 'agency', threadId: leadCode });
     return res.json({ ok: true, target_niche: 'agency', lead_code: leadCode, client_id: client.id, outbound });
+  });
+
+  // ==================== PHASE 3: WORKSPACES, AUTH, SHARE, ANALYTICS, MEDIA & N8N ====================
+  app.post('/api/auth/register', (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '').trim();
+    const name = String(body.name || 'Agency User').trim();
+    if (!email || !email.includes('@') || password.length < 4) {
+      return res.status(400).json({ ok: false, error: 'Valid email and password (min 4 chars) are required' });
+    }
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    if (existing) return res.status(409).json({ ok: false, error: 'Email already registered' });
+
+    const stamp = nowStamp();
+    const hash = hashPassword(password);
+    const userRes = db
+      .prepare('INSERT INTO users (email, name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(email, name, hash, 'client', stamp);
+    const userId = Number(userRes.lastInsertRowid);
+
+    const wsName = String(body.workspace_name || `${name}'s Workspace`).trim();
+    const marketMode = ['pk', 'intl'].includes(body.market_mode) ? body.market_mode : 'pk';
+    const langMode = ['en', 'ur', 'ur-script'].includes(body.lang_mode) ? body.lang_mode : 'en';
+    const wsCode = `WS-${randomInt(200, 999)}`;
+    const slug = `${wsName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${randomInt(100, 999)}`;
+    const shareToken = `share-${slug}`;
+    const wsRes = db
+      .prepare(
+        'INSERT INTO workspaces (workspace_code, name, slug, owner_id, is_private, is_default, market_mode, lang_mode, agency_name, prospect_overrides_json, share_token, created_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(wsCode, wsName, slug, userId, marketMode, langMode, wsName, '{}', shareToken, stamp);
+
+    const user = plain(db.prepare('SELECT id, email, name, role, created_at FROM users WHERE id = ?').get(userId));
+    const workspace = sanitizeWorkspace(plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(Number(wsRes.lastInsertRowid))));
+    const token = signJwt({ sub: user.id, email: user.email, role: user.role });
+    res.json({ ok: true, token, user, workspace });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '').trim();
+    const row = plain(db.prepare('SELECT * FROM users WHERE email = ?').get(email));
+    if (!row || !verifyPassword(password, row.password_hash)) {
+      return res.status(401).json({ ok: false, error: 'Invalid email or password' });
+    }
+    const user = { id: row.id, email: row.email, name: row.name, role: row.role, created_at: row.created_at };
+    const token = signJwt({ sub: user.id, email: user.email, role: user.role });
+    const workspaces = listVisibleWorkspaces(user);
+    res.json({ ok: true, token, user, workspaces });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = extractAuthUser(req);
+    if (!user) return res.status(401).json({ ok: false, error: 'Not authenticated' });
+    res.json({
+      ok: true,
+      user,
+      active_workspace_id: Number(getSetting('active_workspace_id', '1')),
+      workspaces: listVisibleWorkspaces(user),
+    });
+  });
+
+  app.get('/api/workspaces', (req, res) => {
+    const user = extractAuthUser(req);
+    res.json({
+      ok: true,
+      active_workspace_id: Number(getSetting('active_workspace_id', '1')),
+      workspaces: listVisibleWorkspaces(user),
+    });
+  });
+
+  app.post('/api/workspaces', (req, res) => {
+    const db = getDb();
+    const user = extractAuthUser(req);
+    const body = req.body || {};
+    const isPrivate = Boolean(body.is_private);
+    if (isPrivate && !user) {
+      return res.status(401).json({ ok: false, error: 'Sign in required to create a private workspace' });
+    }
+    const name = String(body.name || '').trim();
+    if (!name) return res.status(400).json({ ok: false, error: 'Workspace name is required' });
+
+    const ownerId = user ? user.id : 1;
+    const marketMode = ['pk', 'intl'].includes(body.market_mode) ? body.market_mode : 'pk';
+    const langMode = ['en', 'ur', 'ur-script'].includes(body.lang_mode) ? body.lang_mode : 'en';
+    const agencyName = String(body.agency_name || name).trim();
+    const overrides = body.prospect_overrides && typeof body.prospect_overrides === 'object' ? body.prospect_overrides : {};
+    const wsCode = `WS-${randomInt(200, 999)}`;
+    const slug = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${randomInt(10, 99)}`;
+    const shareToken = `share-${slug}-${randomInt(100, 999)}`;
+
+    const result = db
+      .prepare(
+        'INSERT INTO workspaces (workspace_code, name, slug, owner_id, is_private, is_default, market_mode, lang_mode, agency_name, prospect_overrides_json, share_token, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(wsCode, name, slug, ownerId, isPrivate ? 1 : 0, marketMode, langMode, agencyName, JSON.stringify(overrides), shareToken, nowStamp());
+
+    const created = sanitizeWorkspace(plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(Number(result.lastInsertRowid))));
+    res.json({ ok: true, workspace: created });
+  });
+
+  app.post('/api/workspaces/switch', (req, res) => {
+    const db = getDb();
+    const user = extractAuthUser(req);
+    const body = req.body || {};
+    const wsId = Number(body.workspace_id || 0);
+    const slug = String(body.slug || '').trim();
+    const ws = wsId
+      ? plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(wsId))
+      : plain(db.prepare('SELECT * FROM workspaces WHERE slug = ?').get(slug));
+    if (!ws) return res.status(404).json({ ok: false, error: 'Workspace not found' });
+
+    if (Number(ws.is_private) === 1 && (!user || Number(ws.owner_id) !== Number(user.id))) {
+      return res.status(403).json({ ok: false, error: 'Access denied to private workspace' });
+    }
+
+    const oldWsId = Number(getSetting('active_workspace_id', '1'));
+    const oldMarket = getSetting('market_mode', 'pk');
+    if (oldWsId && oldWsId !== Number(ws.id)) {
+      db.prepare('UPDATE workspaces SET market_mode = ?, lang_mode = ?, agency_name = ?, prospect_overrides_json = ? WHERE id = ?').run(
+        oldMarket,
+        getSetting('lang_mode', 'en'),
+        getSetting('agency_name', 'FlowOps Automation Studio'),
+        JSON.stringify(snapshotCurrentOverrides()),
+        oldWsId
+      );
+    }
+
+    applyWorkspaceSettings(ws);
+    if (oldMarket !== ws.market_mode) {
+      seedDemoData(db, false, false, false);
+    }
+    logConnectorEvent('workspace', 'workspace.switched', ws.workspace_code, 'local', 'Active', {
+      workspace_code: ws.workspace_code,
+      name: ws.name,
+      market_mode: ws.market_mode,
+      lang_mode: ws.lang_mode,
+    });
+    res.json({ ok: true, workspace: sanitizeWorkspace(ws), market: effectiveMarketConfig() });
+  });
+
+  app.post('/api/workspaces/rotate-share', (req, res) => {
+    const db = getDb();
+    const user = extractAuthUser(req);
+    const wsId = Number(req.body?.workspace_id || getSetting('active_workspace_id', '1'));
+    const ws = plain(db.prepare('SELECT * FROM workspaces WHERE id = ?').get(wsId));
+    if (!ws) return res.status(404).json({ ok: false, error: 'Workspace not found' });
+    if (Number(ws.is_private) === 1 && (!user || Number(ws.owner_id) !== Number(user.id))) {
+      return res.status(403).json({ ok: false, error: 'Access denied' });
+    }
+    const nextToken = `share-${ws.slug}-${randomInt(1000, 9999)}`;
+    db.prepare('UPDATE workspaces SET share_token = ? WHERE id = ?').run(nextToken, ws.id);
+    res.json({ ok: true, share_token: nextToken });
+  });
+
+  app.get('/api/share/:token', (req, res) => {
+    const db = getDb();
+    const token = String(req.params.token || '').trim();
+    const ws = plain(db.prepare('SELECT * FROM workspaces WHERE share_token = ?').get(token));
+    if (!ws) return res.status(404).json({ ok: false, error: 'Invalid or expired share link' });
+
+    let overrides = {};
+    try {
+      overrides = JSON.parse(ws.prospect_overrides_json || '{}');
+    } catch {
+      overrides = {};
+    }
+
+    const overview = computeAnalyticsOverview();
+    const sampleChats = [
+      { niche: 'cod', title: 'COD Recovery & Dispatch', messages: getMessages('cod', 'ORD-1042').slice(-3) },
+      { niche: 'clinic', title: 'Clinic Guardrail & Booking', messages: getMessages('clinic', 'CLINIC-DEMO').slice(-3) },
+      { niche: 'realestate', title: 'Real Estate Property Match', messages: getMessages('realestate', 'RE-501').slice(-3) },
+    ];
+
+    res.json({
+      ok: true,
+      read_only: true,
+      workspace: {
+        workspace_code: ws.workspace_code,
+        name: ws.name,
+        agency_name: ws.agency_name,
+        market_mode: ws.market_mode,
+        lang_mode: ws.lang_mode,
+        brand_preview: overrides.prospect_cod_name || overrides.prospect_clinic_name || ws.agency_name,
+      },
+      analytics: overview,
+      sample_chats: sampleChats,
+    });
+  });
+
+  app.get('/api/analytics/overview', (req, res) => {
+    res.json({ ok: true, ...computeAnalyticsOverview() });
+  });
+
+  app.post('/api/media/simulate', async (req, res) => {
+    const body = req.body || {};
+    const niche = String(body.niche || 'cod');
+    const threadId = resolveDefaultThreadForNiche(niche, String(body.thread_id || ''));
+    const result = await handleMediaMessage(niche, threadId, body);
+    res.json({ ok: true, niche, thread_id: threadId, result });
+  });
+
+  app.get('/api/blueprints/export', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host') || '127.0.0.1:3001'}`;
+    const blueprints = buildImportableBlueprints(baseUrl);
+    const niche = String(req.query.niche || 'all').trim();
+    const download = req.query.download === '1' || req.query.download === 'true';
+
+    if (niche !== 'all') {
+      const found = blueprints.find((b) => b.id === niche);
+      if (!found) return res.status(404).json({ ok: false, error: 'Blueprint not found' });
+      if (download) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="flowops-${found.id}-n8n.json"`);
+        return res.status(200).send(JSON.stringify(found.workflow, null, 2));
+      }
+      return res.json({ ok: true, blueprint: found });
+    }
+
+    if (download) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="flowops-all-n8n-workflows.json"');
+      return res.status(200).send(
+        JSON.stringify(
+          {
+            exported_at: nowStamp(),
+            base_url: baseUrl,
+            workflows: blueprints.map((b) => b.workflow),
+          },
+          null,
+          2
+        )
+      );
+    }
+
+    res.json({ ok: true, base_url: baseUrl, blueprints });
   });
 
   // Serve React production build when present

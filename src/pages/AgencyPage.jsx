@@ -65,8 +65,9 @@ export default function AgencyPage({ agencyName, refreshKey, onToast }) {
     await load(res.lead_code, 0);
   }
 
-  async function sendText(text) {
-    await apiPost('/api/agency/messages', { thread_id: activeThread, text });
+  async function sendText(input) {
+    const payload = typeof input === 'string' ? { thread_id: activeThread, text: input } : { thread_id: activeThread, ...input };
+    await apiPost('/api/agency/messages', payload);
     await load(activeThread, selectedClientId);
   }
 

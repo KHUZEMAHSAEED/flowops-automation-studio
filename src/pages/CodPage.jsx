@@ -62,8 +62,9 @@ export default function CodPage({ agencyName, refreshKey, onToast }) {
     await load(res.order_code);
   }
 
-  async function sendText(text) {
-    await apiPost('/api/cod/messages', { thread_id: activeThread, text });
+  async function sendText(input) {
+    const payload = typeof input === 'string' ? { thread_id: activeThread, text: input } : { thread_id: activeThread, ...input };
+    await apiPost('/api/cod/messages', payload);
     await load(activeThread);
   }
 
@@ -190,8 +191,9 @@ export default function CodPage({ agencyName, refreshKey, onToast }) {
             </form>
           </div>
 
-          <WhatsAppSimulator
-            avatar="Z"
+          <div data-tour="cod-simulator">
+            <WhatsAppSimulator
+              avatar="Z"
             title={state.market.cod_store_name}
             subtitle={activeOrder ? `#${activeOrder.order_code} · ${activeOrder.customer_name} (${activeOrder.status})` : 'WhatsApp Cloud API'}
             badgeText={paused ? 'Human Mode' : 'AI Active'}
@@ -210,6 +212,7 @@ export default function CodPage({ agencyName, refreshKey, onToast }) {
             onSendText={sendText}
             onClickButton={clickButton}
           />
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>

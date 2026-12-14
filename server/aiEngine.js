@@ -16,6 +16,7 @@ import { dispatchAlert } from './connectors.js';
 
 async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt) {
   const hits = searchKnowledgeBase(niche, queryText, 2);
+  const isUrduScript = getSetting('lang_mode', 'en') === 'ur-script';
   if (hits.length > 0 && hits[0].score >= 0.45) {
     const context = hits.map((h) => `[${h.title}]\n${h.snippet}`).join('\n\n');
     const llmReply = await callLiveLlm(
@@ -24,9 +25,11 @@ async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt)
     );
     const reply =
       llmReply ||
-      (isUr
-        ? `**${hits[0].title}** ke mutabiq:\n${hits[0].snippet}`
-        : `From **${hits[0].title}**:\n${hits[0].snippet}`);
+      (isUrduScript
+        ? `مصدقہ معلومات (**${hits[0].title}**):\n${hits[0].snippet}`
+        : isUr
+          ? `**${hits[0].title}** ke mutabiq:\n${hits[0].snippet}`
+          : `From **${hits[0].title}**:\n${hits[0].snippet}`);
     logWebhook(niche, 'kb.bm25_retrieved', 'outbound', {
       query: queryText,
       doc_code: hits[0].doc_code,
@@ -48,6 +51,48 @@ async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt)
   }
   const llmReply = await callLiveLlm(baseSystemPrompt, queryText);
   return llmReply ? { reply: llmReply, meta: {} } : null;
+}
+
+function localizeUrduPhrases(text) {
+  let out = String(text || '');
+  const map = [
+    ['Assalam-o-Alaikum', 'وعلیکم السلام'],
+    ['Zaroor!', 'جی بالکل!'],
+    ['Shukriya', 'شکریہ'],
+    ['shukriya', 'شکریہ'],
+    ['confirm ho gaya hai', 'کنفرم ہو گیا ہے'],
+    ['confirm karne ke liye', 'کنفرم کرنے کے لیے'],
+    ['aap ka order', 'آپ کا آرڈر'],
+    ['Aap ka order', 'آپ کا آرڈر'],
+    ['Order', 'آرڈر'],
+    ['Maine automated bot pause kar diya hai', 'خودکار بوٹ عارضی طور پر روک دیا گیا ہے'],
+    ['Maine automated assistant pause kar diya hai', 'خودکار اسسٹنٹ عارضی طور پر روک دیا گیا ہے'],
+    ['abhi aap se rabta', 'جلد آپ سے رابطہ'],
+    ['team member rabta karega', 'ٹیم ممبر جلد رابطہ کرے گا'],
+    ['Medical Advisory:', 'طبی انتباہ:'],
+    ['khush amdeed', 'خوش آمدید'],
+    ['Book ho gayi hai', 'بک ہو گئی ہے'],
+    ['BOOK ho gaya hai', 'بک ہو گیا ہے'],
+    ['confirm ho gayi hai', 'کنفرم ہو گئی ہے'],
+    ['Hum aap ka intezar kareinge!', 'ہم آپ کے منتظر رہیں گے!'],
+    ['live courier tracking', 'لائیو کوریئر ٹریکنگ'],
+    ['Current Hub:', 'موجودہ ہب:'],
+    ['Estimated Delivery:', 'متوقع ترسیل:'],
+    ['available hain', 'دستیاب ہیں'],
+    ['select karein', 'منتخب کریں'],
+    ['neeche option chunein', 'نیچے آپشن منتخب کریں'],
+  ];
+  for (const [src, dest] of map) {
+    out = out.split(src).join(dest);
+  }
+  return out;
+}
+
+function addLocalizedBotMessage(niche, threadId, reply, buttons = [], meta = {}) {
+  const langMode = getSetting('lang_mode', 'en');
+  const finalReply = langMode === 'ur-script' && !/[\u0600-\u06FF]/.test(reply) ? localizeUrduPhrases(reply) : reply;
+  addMessage(niche, threadId, 'bot', finalReply, buttons, meta);
+  return finalReply;
 }
 
 function containsAny(haystack, needles) {
@@ -117,7 +162,8 @@ export async function callLiveLlm(systemPrompt, userPrompt) {
 export async function handleCodMessage(orderCode, text = '', buttonId = '') {
   const db = getDb();
   const mode = getSetting('market_mode', 'pk');
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
 
   const order = plain(db.prepare('SELECT * FROM cod_orders WHERE order_code = ?').get(orderCode));
@@ -192,7 +238,7 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
     reply = isUr
       ? `Zaroor! Order **#${orderCode}** ke liye apna **mukammal naya address** (House/Street/Area/City) reply mein likh dein.`
       : `Sure! Please reply with your **complete updated delivery address** (House/Flat, Street, Area, City) for Order #${orderCode}.`;
-    addMessage('cod', orderCode, 'bot', reply, [], { awaiting_address: true });
+    addLocalizedBotMessage('cod', orderCode, reply, [], { awaiting_address: true });
     logWebhook('cod', 'whatsapp.address_edit_requested', 'outbound', { order_code: orderCode });
     return { status: 'ok', reply };
   } else if (buttonId.startsWith('cancel_reason:')) {
@@ -330,7 +376,7 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
     }
   }
 
-  addMessage('cod', orderCode, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('cod', orderCode, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -372,7 +418,8 @@ function matchClinicService(text, services) {
 export async function handleClinicMessage(threadId, text = '', buttonId = '') {
   const db = getDb();
   const mode = getSetting('market_mode', 'pk');
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
@@ -423,7 +470,7 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     const reply = isUr
       ? "**Medical Safety Notice:** Maaf kijiye, main aik automated appointment assistant hoon aur medical mashwara, diagnosis, ya dawai prescribe nahi kar sakti.\n\nAgar shadeed dard ya emergency hai to foran qareebi hospital jayein. Warna maine **hamare doctor aur reception desk ko alert** bhej diya hai — woh aap ko abhi call kar rahe hain."
       : "**Medical Safety Notice:** I'm an automated scheduling assistant and cannot provide medical advice, diagnoses, or prescriptions.\n\nIf you are experiencing severe pain or an emergency, please visit the nearest hospital immediately. Otherwise, I have **alerted our doctor & reception desk** to call you right away.";
-    addMessage('clinic', threadId, 'bot', reply, [], { guardrail: true });
+    addLocalizedBotMessage('clinic', threadId, reply, [], { guardrail: true });
     logWebhook('clinic', 'clinic.medical_guardrail_handoff', 'outbound', {
       thread_id: threadId,
       trigger_text: displayText,
@@ -601,7 +648,7 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
     ];
   }
 
-  addMessage('clinic', threadId, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('clinic', threadId, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -611,7 +658,8 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
 
 export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
   const db = getDb();
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const lead = plain(
     db
       .prepare(
@@ -752,7 +800,7 @@ export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
     reply = `Lead **#${leadCode}** is already scored (**${lead.score}/100 — ${lead.tier}**) and currently marked **${lead.status}** for ${lead.client_name}.`;
   }
 
-  addMessage('agency', leadCode, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('agency', leadCode, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -806,7 +854,8 @@ function buildPropertyCard(prop, mode, currency) {
 export async function handleRealEstateMessage(leadCode, text = '', buttonId = '') {
   const db = getDb();
   const mode = getSetting('market_mode', 'pk');
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
@@ -839,7 +888,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
       message: `${lead.lead_name} requested a property advisor on #${leadCode}: "${displayText}"`,
       metadata: { lead_code: leadCode },
     });
-    addMessage('realestate', leadCode, 'bot', reply, [], {});
+    addLocalizedBotMessage('realestate', leadCode, reply, [], {});
     return { status: 'ok', reply };
   }
 
@@ -1073,7 +1122,7 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
     }
   }
 
-  addMessage('realestate', leadCode, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('realestate', leadCode, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -1089,7 +1138,8 @@ function filterOpenSlots(allSlots, takenValues) {
 export async function handleRestaurantMessage(orderCode, text = '', buttonId = '') {
   const db = getDb();
   const mode = getSetting('market_mode', 'pk');
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
 
   const order = plain(db.prepare('SELECT * FROM restaurant_orders WHERE order_code = ?').get(orderCode));
@@ -1221,7 +1271,7 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
     buttons = menu.slice(0, 3).map((m) => ({ id: `food_add:${m.item_code}`, label: m.name }));
   }
 
-  addMessage('restaurant', orderCode, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('restaurant', orderCode, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -1241,7 +1291,8 @@ export function salonAvailableSlots(date) {
 export async function handleSalonMessage(threadId, text = '', buttonId = '') {
   const db = getDb();
   const mode = getSetting('market_mode', 'pk');
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
@@ -1394,7 +1445,7 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
     ];
   }
 
-  addMessage('salon', threadId, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('salon', threadId, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -1414,7 +1465,8 @@ export function schoolAvailableSlots(date) {
 export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '') {
   const db = getDb();
   const mode = getSetting('market_mode', 'pk');
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
+  const isUr = langMode === 'ur' || langMode === 'ur-script';
   const mkt = effectiveMarketConfig();
   const tomorrow = tomorrowDate();
 
@@ -1578,7 +1630,7 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
     }
   }
 
-  addMessage('school', inquiryCode, 'bot', reply, buttons, meta);
+  reply = addLocalizedBotMessage('school', inquiryCode, reply, buttons, meta);
   return { status: 'ok', reply };
 }
 
@@ -1592,24 +1644,27 @@ const FOLLOWUP_STAGES = [
     title: 'Friendly 1-Hour Nudge',
     en: (name) => `Hi ${name}! Just checking in — let us know if you had any quick questions so we can hold your priority spot.`,
     ur: (name) => `Assalam-o-Alaikum ${name}! Bas check karna tha — agar koi sawal ho to bata dein taake hum aap ka priority slot reserve rakh sakein.`,
+    urScript: (name) => `السلام علیکم ${name}! صرف یاد دہانی کے لیے پیغام ہے — اگر کوئی سوال ہو تو بتائیں تاکہ ہم آپ کا ترجیحی سلاٹ محفوظ رکھ سکیں۔`,
   },
   {
     offset: '+24h',
     title: '24-Hour Reminder & Social Proof',
     en: (name) => `Hello ${name}, quick 24h reminder! Slots & stock for this week are filling fast — reply anytime to lock yours in.`,
     ur: (name) => `Assalam-o-Alaikum ${name}, 24 ghante ka reminder! Is haftay ke slots aur stock tezi se book ho rahe hain — confirm karne ke liye reply karein.`,
+    urScript: (name) => `السلام علیکم ${name}، 24 گھنٹے کی یاد دہانی! اس ہفتے کے سلاٹس اور اسٹاک تیزی سے بک ہو رہے ہیں — تصدیق کے لیے جواب دیں۔`,
   },
   {
     offset: '+3d',
     title: '3-Day Final VIP Incentive',
     en: (name) => `Final check-in ${name}! Reply today and mention VIP priority for a special bonus / complimentary checkup before we close this inquiry.`,
     ur: (name) => `Akhri reminder ${name}! Aaj reply karein aur priority VIP bonus hasil karein is se pehle ke hum request close karein.`,
+    urScript: (name) => `آخری یاد دہانی ${name}! آج ہی جواب دیں اور خصوصی ترجیحی فائدہ حاصل کریں اس سے پہلے کہ ہم یہ درخواست بند کر دیں۔`,
   },
 ];
 
 export function dispatchFollowupStep(seqCode) {
   const db = getDb();
-  const isUr = getSetting('lang_mode', 'en') === 'ur';
+  const langMode = getSetting('lang_mode', 'en');
   const seq = plain(db.prepare('SELECT * FROM followup_sequences WHERE seq_code = ?').get(seqCode));
   if (!seq) return { error: 'Follow-up sequence not found' };
   if (seq.status !== 'Active') return { error: `Sequence is ${seq.status}` };
@@ -1621,7 +1676,12 @@ export function dispatchFollowupStep(seqCode) {
   }
 
   const stage = FOLLOWUP_STAGES[stepIdx];
-  const body = isUr ? stage.ur(seq.recipient_name) : stage.en(seq.recipient_name);
+  const body =
+    langMode === 'ur-script'
+      ? stage.urScript(seq.recipient_name)
+      : langMode === 'ur'
+        ? stage.ur(seq.recipient_name)
+        : stage.en(seq.recipient_name);
   const stamp = nowStamp();
   let history = [];
   try {
@@ -1662,4 +1722,201 @@ export function dispatchFollowupStep(seqCode) {
   logWebhook(seq.niche, 'followup.step_dispatched', 'outbound', logPayload);
 
   return { ok: true, step: stage.offset, status: nextStatus };
+}
+
+/* =========================================================================
+   VOICE NOTE & IMAGE ATTACHMENT SIMULATOR ENGINE
+   ========================================================================= */
+
+export async function handleMediaMessage(niche, threadId, mediaPayload = {}) {
+  const db = getDb();
+  const langMode = getSetting('lang_mode', 'en');
+  const mkt = effectiveMarketConfig();
+  const mediaType = mediaPayload.media_type === 'image' ? 'image' : 'audio';
+  const duration = String(mediaPayload.duration || '0:09').trim();
+  const label = String(
+    mediaPayload.media_label || (mediaType === 'audio' ? `WhatsApp Voice Note (${duration})` : 'Uploaded Photo')
+  ).trim();
+  const transcript = String(mediaPayload.transcript || mediaPayload.caption || '').trim();
+  const previewUrl = String(mediaPayload.preview_url || '').trim();
+
+  const pick = (en, ur, urScript) => (langMode === 'ur-script' ? urScript : langMode === 'ur' ? ur : en);
+
+  const customerBody =
+    mediaType === 'audio'
+      ? transcript
+        ? `Voice Note (${duration}): "${transcript}"`
+        : `Voice Note (${duration})`
+      : `${label}${transcript ? `\n${transcript}` : ''}`;
+
+  addMessage(niche, threadId, 'customer', customerBody, [], {
+    media: {
+      type: mediaType,
+      label,
+      duration: mediaType === 'audio' ? duration : undefined,
+      transcript,
+      preview_url: previewUrl,
+    },
+  });
+
+  logWebhook(niche, `whatsapp.media.${mediaType}_received`, 'inbound', {
+    thread_id: threadId,
+    media_type: mediaType,
+    label,
+    has_transcript: Boolean(transcript),
+  });
+
+  let reply = '';
+  let buttons = [];
+  let meta = {};
+  let status = 'ok';
+
+  if (mediaType === 'audio') {
+    if (!transcript || containsAny(transcript, ['inaudible', 'unclear', 'noise'])) {
+      reply = pick(
+        `I received your **${duration} voice note**, but the audio was a bit unclear in offline demo mode. Could you type a quick word or tap an option below?`,
+        `Aap ka **${duration} voice note** mil gaya hai, magar shor ki wajah se clear samajh nahi aaya. Please chota sa text likh dein ya neeche button press karein:`,
+        `آپ کا **${duration} کا وائس میسج** موصول ہو گیا ہے، لیکن آف لائن ڈیمو میں آواز واضح نہیں تھی۔ براہ کرم مختصر پیغام لکھیں یا نیچے دیا گیا بٹن دبائیں:`
+      );
+      meta = {
+        card: {
+          type: 'media_ack',
+          media_type: 'audio',
+          status: 'Audio Unclear — Quick Options Offered',
+          label: `Voice Note (${duration})`,
+        },
+      };
+      if (niche === 'cod') {
+        buttons = [
+          { id: `confirm_order:${threadId}`, label: 'Confirm COD Order' },
+          { id: `edit_address:${threadId}`, label: 'Update Address' },
+        ];
+      } else if (niche === 'clinic') {
+        buttons = [{ id: 'clinic_location', label: 'Location & Timings' }];
+      }
+      addMessage(niche, threadId, 'bot', reply, buttons, meta);
+      return { status, reply, media_handled: 'audio_fallback' };
+    }
+
+    // Voice note has clear speech transcript -> handle guardrail or acknowledge & guide
+    if (niche === 'clinic' && containsAny(transcript, ['pain', 'dard', 'bleed', 'fever', 'swelling', 'medicine'])) {
+      db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+      reply = pick(
+        `I transcribed your **${duration} voice note** (*"${transcript}"*). Because you mentioned clinical symptoms, I've paused automated booking and escalated this immediately to our doctor's reception desk at **${mkt.clinic_name}**.`,
+        `Aap ka **${duration} voice note** (*"${transcript}"*) sun liya hai. Kyunki is mein pain/symptoms ka zikar hai, maine AI pause kar ke reception & doctor desk ko alert bhej diya hai.`,
+        `آپ کا **${duration} کا وائس میسج** (*"${transcript}"*) سن لیا گیا ہے۔ علامات کی وجہ سے خودکار بوٹ روک کر فوری طور پر کلینک کے ڈاکٹر ڈیسک کو مطلع کر دیا گیا ہے۔`
+      );
+      status = 'guardrail_handoff';
+      await dispatchAlert({
+        event_type: 'medical_guardrail',
+        niche: 'clinic',
+        title: `Voice Note Medical Guardrail — ${threadId}`,
+        message: `Audio transcript ("${transcript}") paused bot for doctor review.`,
+        metadata: { thread_id: threadId, media_type: 'audio' },
+      });
+    } else {
+      reply = pick(
+        `Got your **${duration} voice note**! Transcript detected: *"${transcript}"*.\n\nWe've logged your request cleanly on thread **#${threadId}** — tap below or reply to proceed:`,
+        `Shukriya! Aap ka **${duration} voice note** sun liya hai (*"${transcript}"*). Hum ne thread **#${threadId}** par request note kar li hai:`,
+        `شکریہ! آپ کا **${duration} کا وائس نوٹ** موصول اور ٹرانسکرائب ہو گیا ہے (*"${transcript}"*)۔ ہم نے **#${threadId}** پر تفصیل محفوظ کر لی ہے:`
+      );
+      if (niche === 'cod') {
+        buttons = [{ id: `confirm_order:${threadId}`, label: 'Confirm Order' }];
+      }
+    }
+    meta = {
+      card: {
+        type: 'media_ack',
+        media_type: 'audio',
+        status: status === 'guardrail_handoff' ? 'Voice Guardrail Escalated' : 'Voice Note Transcribed',
+        label: `Voice Note (${duration})`,
+        detail: transcript,
+      },
+    };
+    addMessage(niche, threadId, 'bot', reply, buttons, meta);
+    return { status, reply, media_handled: 'audio_transcribed' };
+  }
+
+  // Image attachment handling
+  const combined = `${label} ${transcript}`.toLowerCase();
+  if (containsAny(combined, ['prescription', 'dawai', 'medicine', 'x-ray', 'xray', 'lab report', 'injury', 'rash', 'wound'])) {
+    if (niche === 'clinic') {
+      db.prepare('UPDATE clinic_threads SET bot_paused = 1, updated_at = ? WHERE thread_id = ?').run(nowStamp(), threadId);
+    }
+    status = 'guardrail_handoff';
+    reply = pick(
+      `Medical Safety Policy: I've received your **${label}**, but I cannot interpret prescriptions, X-rays, or medical photos. I've paused automation and forwarded this image straight to our qualified doctor & reception team.`,
+      `Medical Advisory: Aap ki **${label}** receive ho gayi hai, lekin AI doctor prescription ya lab report read nahi kar sakta. Maine chat senior medical team ko forward kar di hai.`,
+      `طبی حفاظتی پالیسی: آپ کی تصویر (**${label}**) موصول ہو گئی ہے، لیکن بوٹ طبی نسخے یا رپورٹس کی تشخیص نہیں کر سکتا۔ خودکار نظام روک کر یہ تصویر ڈاکٹر اور ریسپشن ٹیم کو بھیج دی گئی ہے۔`
+    );
+    meta = {
+      card: {
+        type: 'media_ack',
+        media_type: 'image',
+        status: 'Medical Guardrail — Sent to Doctor',
+        label,
+      },
+    };
+    await dispatchAlert({
+      event_type: 'medical_guardrail',
+      niche,
+      title: `Medical Photo Guardrail — #${threadId}`,
+      message: `Customer sent medical image (${label}). Escalated for clinical review.`,
+      metadata: { thread_id: threadId, label },
+    });
+  } else if (containsAny(combined, ['payment', 'easypaisa', 'jazzcash', 'sadapay', 'raast', 'receipt', 'slip', 'bank', 'transfer', 'paid'])) {
+    reply = pick(
+      `Payment proof received (**${label}**)! I've attached this transfer screenshot to **#${threadId}** and notified our accounts desk to verify & fast-track your confirmation.`,
+      `Shukriya! Aap ki payment slip (**${label}**) **#${threadId}** ke sath attach ho gayi hai. Accounts team verify kar ke foran confirm kar rahi hai!`,
+      `شکریہ! آپ کی ادائیگی کی رسید (**${label}**) **#${threadId}** کے ساتھ منسلک کر دی گئی ہے۔ اکاؤنٹس ٹیم تصدیق کر کے جلد کنفرم کرے گی۔`
+    );
+    meta = {
+      card: {
+        type: 'media_ack',
+        media_type: 'image',
+        status: 'Payment Receipt Queued for Verification',
+        label,
+      },
+    };
+    logWebhook(niche, 'payment.screenshot_attached', 'inbound', { thread_id: threadId, label });
+  } else if (containsAny(combined, ['damaged', 'broken', 'wrong', 'defect', 'complaint'])) {
+    status = 'human_handoff';
+    reply = pick(
+      `I'm really sorry to see this issue in your photo (**${label}**)! I've escalated **#${threadId}** straight to a senior support manager for priority exchange/resolution.`,
+      `Maazrat! Aap ki photo (**${label}**) dekh kar maine **#${threadId}** foran senior support manager ko transfer kar diya hai — abhi replace/resolve karte hain.`,
+      `معذرت! آپ کی بھیجی گئی تصویر (**${label}**) کی بنیاد پر **#${threadId}** فوری طور پر سینیئر سپورٹ مینیجر کو منتقل کر دیا گیا ہے۔`
+    );
+    meta = {
+      card: {
+        type: 'media_ack',
+        media_type: 'image',
+        status: 'Priority Escalation — Manager Alerted',
+        label,
+      },
+    };
+    await dispatchAlert({
+      event_type: 'human_handoff',
+      niche,
+      title: `Complaint Photo Escalation — #${threadId}`,
+      message: `Customer uploaded issue image (${label}) on #${threadId}.`,
+      metadata: { thread_id: threadId, label },
+    });
+  } else {
+    reply = pick(
+      `Image attachment received (**${label}**) and saved to **#${threadId}**! Our team can see this photo right inside your conversation.`,
+      `Shukriya! Aap ki image (**${label}**) **#${threadId}** mein save ho gayi hai.`,
+      `شکریہ! آپ کی تصویر (**${label}**) **#${threadId}** میں محفوظ کر لی گئی ہے۔`
+    );
+    meta = {
+      card: {
+        type: 'media_ack',
+        media_type: 'image',
+        status: 'Attachment Saved to Thread',
+        label,
+      },
+    };
+  }
+
+  addMessage(niche, threadId, 'bot', reply, buttons, meta);
+  return { status, reply, media_handled: 'image' };
 }

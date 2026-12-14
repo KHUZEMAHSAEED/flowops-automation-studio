@@ -12,11 +12,18 @@ import SalonPage from './pages/SalonPage.jsx';
 import SchoolPage from './pages/SchoolPage.jsx';
 import ToolsPage from './pages/ToolsPage.jsx';
 import ConnectorsPage from './pages/ConnectorsPage.jsx';
+import AnalyticsPage from './pages/AnalyticsPage.jsx';
+import WorkspacesPage from './pages/WorkspacesPage.jsx';
 import BlueprintsPage from './pages/BlueprintsPage.jsx';
+import SharePreview from './components/SharePreview.jsx';
+import TourOverlay from './components/TourOverlay.jsx';
+
+const VALID_ROUTES = ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'connectors', 'analytics', 'workspaces', 'blueprints'];
 
 function readRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '');
-  return ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'connectors', 'blueprints'].includes(hash) ? hash : 'hub';
+  if (hash.startsWith('share/')) return hash;
+  return VALID_ROUTES.includes(hash) ? hash : 'hub';
 }
 
 export default function App() {
@@ -25,6 +32,7 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [showProspect, setShowProspect] = useState(false);
+  const [tourActive, setTourActive] = useState(() => window.location.search.includes('tour=1'));
   const [toast, setToast] = useState('');
   const toastTimer = useRef(null);
 
@@ -58,8 +66,17 @@ export default function App() {
   async function toggleLang() {
     const res = await apiPost('/api/lang/toggle');
     setRefreshKey((k) => k + 1);
-    showToastMsg(`Bot language set to ${res.lang_mode === 'ur' ? 'Roman Urdu / Bilingual' : 'English'}`);
+    const label = res.lang_mode === 'ur-script' ? 'اردو (Native Urdu RTL)' : res.lang_mode === 'ur' ? 'Roman Urdu / Bilingual' : 'English';
+    showToastMsg(`Bot language set to ${label}`);
   }
+
+  const langMode = hubInfo?.settings?.lang_mode || 'en';
+  const isRtl = langMode === 'ur-script';
+
+  useEffect(() => {
+    document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
+    document.documentElement.lang = isRtl ? 'ur' : 'en';
+  }, [isRtl]);
 
   async function resetDemo() {
     if (!window.confirm('Reset all demo orders, appointments, leads, custom branding, and chat logs?')) return;
@@ -77,13 +94,15 @@ export default function App() {
 
   const agencyName = hubInfo?.settings?.agency_name || 'FlowOps Automation Studio';
   const marketLabel = hubInfo?.market?.label || 'Pakistan (PKR)';
-  const langMode = hubInfo?.settings?.lang_mode || 'en';
   const aiProvider = hubInfo?.settings?.ai_provider || 'demo';
   const aiLabel = aiProvider === 'demo' ? 'Smart Demo' : `${aiProvider.toUpperCase()} Live`;
   const isRebranded = Boolean(hubInfo?.market?.is_rebranded);
+  const isShareMode = route.startsWith('share/');
+  const shareToken = isShareMode ? route.slice('share/'.length) : '';
+  const langLabel = langMode === 'ur-script' ? 'اردو RTL' : langMode === 'ur' ? 'Roman Urdu' : 'English';
 
   return (
-    <>
+    <div className={isRtl && !isShareMode ? 'rtl-urdu' : undefined}>
       <header className="topbar">
         <div className="topbar-inner">
           <button type="button" className="brand" onClick={() => navigate('hub')}>
@@ -91,72 +110,102 @@ export default function App() {
             <span>{agencyName}</span>
           </button>
 
-          <nav className="nav-links">
-            <button type="button" className={`nav-link ${route === 'hub' ? 'active' : ''}`} onClick={() => navigate('hub')}>
-              Hub
-            </button>
-            <button type="button" className={`nav-link ${route === 'cod' ? 'active' : ''}`} onClick={() => navigate('cod')}>
-              1. COD
-            </button>
-            <button type="button" className={`nav-link ${route === 'clinic' ? 'active' : ''}`} onClick={() => navigate('clinic')}>
-              2. Clinics
-            </button>
-            <button type="button" className={`nav-link ${route === 'agency' ? 'active' : ''}`} onClick={() => navigate('agency')}>
-              3. Agencies
-            </button>
-            <button type="button" className={`nav-link ${route === 'realestate' ? 'active' : ''}`} onClick={() => navigate('realestate')}>
-              4. Real Estate
-            </button>
-            <button type="button" className={`nav-link ${route === 'restaurant' ? 'active' : ''}`} onClick={() => navigate('restaurant')}>
-              5. Kitchen
-            </button>
-            <button type="button" className={`nav-link ${route === 'salon' ? 'active' : ''}`} onClick={() => navigate('salon')}>
-              6. Salon
-            </button>
-            <button type="button" className={`nav-link ${route === 'school' ? 'active' : ''}`} onClick={() => navigate('school')}>
-              7. School
-            </button>
-            <button type="button" className={`nav-link ${route === 'tools' ? 'active' : ''}`} onClick={() => navigate('tools')}>
-              KB &amp; Growth
-            </button>
-            <button type="button" className={`nav-link ${route === 'connectors' ? 'active' : ''}`} onClick={() => navigate('connectors')}>
-              Connectors
-            </button>
-            <button
-              type="button"
-              className={`nav-link ${route === 'blueprints' ? 'active' : ''}`}
-              onClick={() => navigate('blueprints')}
-            >
-              n8n
-            </button>
-          </nav>
+          {!isShareMode ? (
+            <nav className="nav-links">
+              <button type="button" className={`nav-link ${route === 'hub' ? 'active' : ''}`} onClick={() => navigate('hub')}>
+                Hub
+              </button>
+              <button type="button" className={`nav-link ${route === 'cod' ? 'active' : ''}`} onClick={() => navigate('cod')}>
+                1. COD
+              </button>
+              <button type="button" className={`nav-link ${route === 'clinic' ? 'active' : ''}`} onClick={() => navigate('clinic')}>
+                2. Clinics
+              </button>
+              <button type="button" className={`nav-link ${route === 'agency' ? 'active' : ''}`} onClick={() => navigate('agency')}>
+                3. Agencies
+              </button>
+              <button type="button" className={`nav-link ${route === 'realestate' ? 'active' : ''}`} onClick={() => navigate('realestate')}>
+                4. Real Estate
+              </button>
+              <button type="button" className={`nav-link ${route === 'restaurant' ? 'active' : ''}`} onClick={() => navigate('restaurant')}>
+                5. Kitchen
+              </button>
+              <button type="button" className={`nav-link ${route === 'salon' ? 'active' : ''}`} onClick={() => navigate('salon')}>
+                6. Salon
+              </button>
+              <button type="button" className={`nav-link ${route === 'school' ? 'active' : ''}`} onClick={() => navigate('school')}>
+                7. School
+              </button>
+              <button type="button" className={`nav-link ${route === 'tools' ? 'active' : ''}`} onClick={() => navigate('tools')}>
+                KB &amp; Growth
+              </button>
+              <button type="button" className={`nav-link ${route === 'connectors' ? 'active' : ''}`} onClick={() => navigate('connectors')}>
+                Connectors
+              </button>
+              <button type="button" className={`nav-link ${route === 'analytics' ? 'active' : ''}`} onClick={() => navigate('analytics')}>
+                Analytics
+              </button>
+              <button type="button" className={`nav-link ${route === 'workspaces' ? 'active' : ''}`} onClick={() => navigate('workspaces')}>
+                Workspaces
+              </button>
+              <button
+                type="button"
+                className={`nav-link ${route === 'blueprints' ? 'active' : ''}`}
+                onClick={() => navigate('blueprints')}
+              >
+                n8n
+              </button>
+            </nav>
+          ) : (
+            <span className="badge badge-success">Read-Only Prospect Preview</span>
+          )}
 
-          <div className="nav-actions">
-            <button
-              type="button"
-              className="btn btn-dark btn-sm"
-              style={isRebranded ? { borderColor: '#5eead4', color: '#5eead4' } : undefined}
-              onClick={() => setShowProspect(true)}
-            >
-              {isRebranded ? 'Prospect: Custom' : 'Customize Prospect'}
-            </button>
-            <button type="button" className="btn btn-dark btn-sm" onClick={toggleLang}>
-              Lang: <strong>{langMode === 'ur' ? 'Roman Urdu' : 'English'}</strong>
-            </button>
-            <button type="button" className="btn btn-dark btn-sm" onClick={toggleMarket}>
-              Market: <strong>{marketLabel}</strong>
-            </button>
-            <button type="button" className="btn btn-dark btn-sm" onClick={() => setShowSettings(true)}>
-              AI: {aiLabel}
-            </button>
-            <button type="button" className="btn btn-dark btn-sm" onClick={resetDemo}>
-              Reset
-            </button>
-          </div>
+          {!isShareMode && (
+            <div className="nav-actions" data-tour="topbar-controls">
+              <button
+                type="button"
+                className="btn btn-dark btn-sm"
+                style={{ borderColor: '#14b8a6', color: '#5eead4' }}
+                onClick={() => setTourActive((t) => !t)}
+              >
+                {tourActive ? 'Tour Active' : 'Guided Tour'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-dark btn-sm"
+                style={isRebranded ? { borderColor: '#5eead4', color: '#5eead4' } : undefined}
+                onClick={() => setShowProspect(true)}
+              >
+                {isRebranded ? 'Prospect: Custom' : 'Customize Prospect'}
+              </button>
+              <button type="button" className="btn btn-dark btn-sm" onClick={toggleLang}>
+                Lang: <strong>{langLabel}</strong>
+              </button>
+              <button type="button" className="btn btn-dark btn-sm" onClick={toggleMarket}>
+                Market: <strong>{marketLabel}</strong>
+              </button>
+              <button type="button" className="btn btn-dark btn-sm" onClick={() => setShowSettings(true)}>
+                AI: {aiLabel}
+              </button>
+              <button type="button" className="btn btn-dark btn-sm" onClick={resetDemo}>
+                Reset
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
       <main className="container">
+        {isShareMode && (
+          <SharePreview
+            shareToken={shareToken}
+            onStartTour={() => {
+              navigate('hub');
+              setTourActive(true);
+            }}
+            onExitShare={() => navigate('hub')}
+          />
+        )}
         {route === 'hub' && <HubPage onNavigate={navigate} refreshKey={refreshKey} />}
         {route === 'cod' && <CodPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'clinic' && <ClinicPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
@@ -167,8 +216,19 @@ export default function App() {
         {route === 'school' && <SchoolPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'tools' && <ToolsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'connectors' && <ConnectorsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
+        {route === 'analytics' && <AnalyticsPage refreshKey={refreshKey} onNavigate={navigate} />}
+        {route === 'workspaces' && (
+          <WorkspacesPage
+            refreshKey={refreshKey}
+            onNavigate={navigate}
+            onWorkspaceChanged={() => setRefreshKey((k) => k + 1)}
+            onToast={showToastMsg}
+          />
+        )}
         {route === 'blueprints' && <BlueprintsPage onNavigate={navigate} onToast={showToastMsg} />}
       </main>
+
+      <TourOverlay active={tourActive} route={route} onNavigate={navigate} onClose={() => setTourActive(false)} />
 
       {showSettings && hubInfo && (
         <SettingsModal
@@ -190,6 +250,6 @@ export default function App() {
       )}
 
       {toast && <div className="toast">{toast}</div>}
-    </>
+    </div>
   );
 }

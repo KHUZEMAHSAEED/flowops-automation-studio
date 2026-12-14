@@ -129,6 +129,15 @@ Seven high-intent niches were designed with clear offers, pricing tiers, workflo
 * **Courier Tracking Adapter Interface (`server/couriers.js`):** Uniform `trackParcel()` interface for **PostEx COD**, **TCS Express**, **Leopards Courier**, and **Aramex Express** wired into COD tracking replies, enriched WhatsApp tracking cards (current hub & ETA), and live API testing.
 * **Google Sheets / CRM CSV Exports:** Added `GET /api/export/csv?dataset=...` exporting RFC-4180 CSV across all 7 niche tables (`cod_orders`, `clinic_appointments`, `agency_leads`, `realestate_leads`, `restaurant_orders`, `salon_bookings`, `school_inquiries`), plus `ConnectorsPage.jsx` UI and `Export Orders CSV` button in COD Ops.
 
+### Phase 6: Product & Client-Readiness (Phase 3 Build)
+* **Multi-Tenant Workspaces & JWT Auth (`server/auth.js`, `WorkspacesPage.jsx`):** Added `scrypt` password hashing and HS256 JWT tokens (`node:crypto`), registration/login (`/api/auth/*`), workspace switcher (`/api/workspaces/*`) with private tenant isolation, seeded client workspaces (`WS-101`, `WS-102`, `WS-103`), and branded header/market switching.
+* **Shareable Read-Only Prospect Link & Guided Tour (`SharePreview.jsx`, `TourOverlay.jsx`):** Generate/rotate prospect-safe links (`#/share/<token>`) rendering read-only metrics and sample conversations without exposing secrets or admin controls, paired with a 6-step cross-route interactive Guided Tour (`?tour=1` or topbar toggle).
+* **Live Analytics Dashboard (`server/analytics.js`, `AnalyticsPage.jsx`):** Displays response speed, pipeline conversion %, COD RTO saved, clinic/salon no-shows reduced, and total revenue impact alongside pure-SVG niche bar charts, funnel chart, and automation traffic donut breakdown.
+* **Upgraded Proposal & Tiered PDF Quotes (`ProposalModal.jsx`):** Added `Starter / Basic`, `Growth / Pro`, and `Scale / Enterprise` package tiers, auto-generated quote numbers (`QT-YYYY-...`), validity dates, commercial terms, downloadable `.txt` quotes, and one-click PDF print view.
+* **Native Urdu (`اردو`) Script & RTL Support (`server/aiEngine.js`, `styles.css`):** Expanded language toggle (`English` → `Roman Urdu` → `اردو RTL`) updating `<html dir="rtl" lang="ur">`, chat bubble alignment, follow-up reminders, KB answers, and bot replies.
+* **Voice-Note & Photo Attachment Simulation (`WhatsAppSimulator.jsx`, `handleMediaMessage`):** Simulated WhatsApp audio waveforms (`Voice`) and photo attachments (`Photo` — Easypaisa/payment receipts, clinic prescriptions triggering safety guardrails, damaged item escalation, or local file uploads) with `media_ack` cards.
+* **Importable n8n Blueprints (`buildImportableBlueprints`, `BlueprintsPage.jsx`):** Outputs valid n8n v1 workflow JSON (`nodes` + `connections`) pre-wired to real `/api/webhooks/*`, `/api/couriers/track`, and `/api/export/csv` URLs with one-click per-niche or bundle `.json` download.
+
 ---
 
 ## 3. Repository Structure
@@ -149,31 +158,37 @@ d:\laragon\www\ideas\
 │   ├── kb.js                         # Pure-JS Okapi BM25 retrieval engine
 │   ├── connectors.js                 # WhatsApp Cloud API, Slack/Discord/TG alerts & CSV export
 │   ├── couriers.js                   # PostEx, TCS, Leopards & Aramex tracking adapter interface
+│   ├── auth.js                       # scrypt password hashing, HS256 JWT & workspaces helper
+│   ├── analytics.js                  # SQLite ROI analytics & importable n8n blueprint builder
 │   └── test.js                       # End-to-end API & workflow integration tests
 └── src/
     ├── main.jsx                      # React root mount
     ├── App.jsx                       # Topbar, hash routing, Market/Lang toggles & modals
     ├── api.js                        # Fetch wrappers, money & badge helpers
     ├── styles.css                    # SaaS dashboard, WhatsApp simulator & print CSS
-    ├── components/
-    │   ├── WhatsAppSimulator.jsx     # Interactive chat, typing indicator & rich cards
-    │   ├── WebhookLog.jsx            # Live inbound/outbound JSON payload viewer
-    │   ├── RoiCalculator.jsx         # Niche-specific ROI slider calculator
-    │   ├── ProposalModal.jsx         # Printable & copyable client proposal sheet
-    │   ├── ProspectModal.jsx         # 30-second prospect rebrander modal
-    │   └── SettingsModal.jsx         # Agency brand, market, language & optional LLM key
-    └── pages/
-        ├── HubPage.jsx               # Demo Hub & Sales Call Cheat Sheet
-        ├── CodPage.jsx               # Niche 1: COD Store Checkout & WhatsApp Bot
-        ├── ClinicPage.jsx            # Niche 2: Clinic AI Receptionist & Slot Calendar
-        ├── AgencyPage.jsx            # Niche 3: Agency Speed-to-Lead & Multi-Client Ops
-        ├── RealEstatePage.jsx        # Niche 4: Real Estate Qualifier & Viewing Desk
-        ├── RestaurantPage.jsx        # Niche 5: Restaurant & Cloud Kitchen Direct Orders
-        ├── SalonPage.jsx             # Niche 6: Salon & Spa Booking Bot
-        ├── SchoolPage.jsx            # Niche 7: School Admissions Inquiry & Tour Bot
-        ├── ToolsPage.jsx             # Knowledge Base (BM25), Follow-Ups & Broadcasts
-        ├── ConnectorsPage.jsx        # WhatsApp Cloud API, Inbound Webhooks, Couriers, Alerts & CSV
-        └── BlueprintsPage.jsx        # Copyable n8n workflow JSON skeletons
+│   ├── components/
+│   │   ├── WhatsAppSimulator.jsx     # Interactive chat, typing indicator, voice/image media & cards
+│   │   ├── WebhookLog.jsx            # Live inbound/outbound JSON payload viewer
+│   │   ├── RoiCalculator.jsx         # Niche-specific ROI slider calculator
+│   │   ├── ProposalModal.jsx         # Tiered PDF quote, quote number, terms & copyable pitch
+│   │   ├── ProspectModal.jsx         # 30-second prospect rebrander modal
+│   │   ├── SharePreview.jsx          # Read-only prospect preview (#/share/<token>)
+│   │   ├── TourOverlay.jsx           # 6-step cross-route guided tour highlights
+│   │   └── SettingsModal.jsx         # Agency brand, market, EN/Roman/Urdu RTL & optional LLM key
+│   └── pages/
+│       ├── HubPage.jsx               # Demo Hub & Sales Call Cheat Sheet
+│       ├── CodPage.jsx               # Niche 1: COD Store Checkout & WhatsApp Bot
+│       ├── ClinicPage.jsx            # Niche 2: Clinic AI Receptionist & Slot Calendar
+│       ├── AgencyPage.jsx            # Niche 3: Agency Speed-to-Lead & Multi-Client Ops
+│       ├── RealEstatePage.jsx        # Niche 4: Real Estate Qualifier & Viewing Desk
+│       ├── RestaurantPage.jsx        # Niche 5: Restaurant & Cloud Kitchen Direct Orders
+│       ├── SalonPage.jsx             # Niche 6: Salon & Spa Booking Bot
+│       ├── SchoolPage.jsx            # Niche 7: School Admissions Inquiry & Tour Bot
+│       ├── ToolsPage.jsx             # Knowledge Base (BM25), Follow-Ups & Broadcasts
+│       ├── ConnectorsPage.jsx        # WhatsApp Cloud API, Inbound Webhooks, Couriers, Alerts & CSV
+│       ├── AnalyticsPage.jsx         # Live ROI KPIs, SVG bar/funnel/donut analytics dashboard
+│       ├── WorkspacesPage.jsx        # Multi-tenant login/signup, workspace switcher & share links
+│       └── BlueprintsPage.jsx        # Importable endpoint-matched n8n v1 JSON workflows
 ```
 
 ---
@@ -205,6 +220,8 @@ d:\laragon\www\ideas\
 | `followup_sequences` | `+1h`/`+24h`/`+3d` lead sequences (`seq_code`, `niche`, `thread_id`, `current_step`, `status`, `history_json`). |
 | `broadcast_campaigns` | Segmented WhatsApp broadcasts and delivery/read/reply/conversion funnel counters. |
 | `connector_events` | Audit trail for WhatsApp Cloud API, Shopify/Woo/Meta webhooks, Courier tracking, Alerts & CSV exports. |
+| `users` | Multi-tenant accounts with `scrypt` hashed passwords (`demo@flowops.pk`, `client@khaas.pk`, plus registrations). |
+| `workspaces` | Isolated client workspaces with `market_mode`, `lang_mode`, prospect overrides JSON, `is_private`, and `share_token`. |
 
 ---
 
@@ -261,6 +278,13 @@ d:\laragon\www\ideas\
   * `POST /api/webhooks/shopify-order`, `POST /api/webhooks/woocommerce-order`, `POST /api/webhooks/meta-lead` — Inbound e-commerce order and Meta Lead Ad ingest endpoints.
   * `GET /api/couriers/list`, `POST /api/couriers/track` — Courier adapter discovery & parcel tracking across PostEx, TCS, Leopards, and Aramex.
   * `GET /api/export/csv?dataset=...` — Download CSV for any of the 7 niche datasets.
+* **Workspaces, Share Links, Analytics, Media & n8n (Phase 3):**
+  * `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me` — Password-hashed accounts & HS256 JWT session verification.
+  * `GET /api/workspaces`, `POST /api/workspaces`, `POST /api/workspaces/switch`, `POST /api/workspaces/rotate-share` — Multi-tenant workspace creation, private tenant switching, and share-token rotation.
+  * `GET /api/share/:token` — Secret-free read-only prospect preview bundle.
+  * `GET /api/analytics/overview` — Live response speed, conversion rate, RTO savings, no-shows reduced, revenue impact & funnel metrics.
+  * `POST /api/media/simulate` (plus `media_type` on all `/api/*/messages` & `/api/webhooks/whatsapp`) — Audio voice notes & photo attachment handling.
+  * `GET /api/blueprints/export` — Importable n8n v1 JSON blueprints pre-wired to real server endpoints.
 
 ---
 
@@ -289,14 +313,13 @@ npm run dev
 ```bash
 npm test
 ```
-Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Meta WhatsApp Cloud API challenge & HMAC-SHA256 webhooks, Shopify/WooCommerce/Meta Lead inbound webhooks, 4 Courier tracking adapters, Escalation Alerts, CSV exports across all 7 tables, Prospect Rebranding, Roman Urdu replies, rich WhatsApp cards, and full reset/market toggling.
+Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Meta WhatsApp Cloud API challenge & HMAC-SHA256 webhooks, Shopify/WooCommerce/Meta Lead inbound webhooks, 4 Courier tracking adapters, Escalation Alerts, CSV exports across all 7 tables, multi-tenant JWT auth & workspace isolation, shareable read-only preview links, analytics telemetry, Native Urdu (`اردو`) RTL voice/image media simulation, importable n8n blueprint downloads, Prospect Rebranding, rich WhatsApp cards, and full reset/market toggling.
 
 ### Optional Live AI Mode
 Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored locally in `data/demo.sqlite`). Inside **Connectors**, you can optionally switch WhatsApp Cloud API, Slack/Discord/Telegram Alerts, or Couriers from offline **Mock Mode** to live API credentials at any time.
 
 ---
 
-## 7. Next Phase Roadmap (Phase 3: Product & Client-Readiness)
-* **Multi-Tenant Workspaces & Auth:** Login + isolated workspaces per agency prospect, plus shareable read-only prospect links and guided tour mode.
-* **Analytics Dashboard & Proposal Upgrades:** Conversion/RTO/revenue charts, Basic/Pro/Premium package tiers, one-click PDF quote numbering, and terms.
-* **Native Urdu (`اردو`) RTL + Voice/Image Simulation & n8n Export:** RTL native Urdu toggle, simulated voice notes / payment screenshots, and downloadable importable n8n JSON blueprints matching real `/api/webhooks/*` routes.
+## 7. Next Phase Roadmap (Phase 4: Quality & Deployment)
+* **Security & Hardening:** Strict input validation, API rate limiting, consistent error responses, and encrypted AI API key storage at rest (never returned to client).
+* **Containers & Cloud Deploy:** Multi-stage `Dockerfile`, `.env.example`, Render/Railway/VPS deployment guide, and updated Sales Call Cheat Sheet for all features.

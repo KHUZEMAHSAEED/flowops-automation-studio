@@ -55,8 +55,9 @@ export default function SchoolPage({ agencyName, refreshKey, onToast }) {
     await load(res.inquiry_code);
   }
 
-  async function sendText(text) {
-    await apiPost('/api/school/messages', { thread_id: activeThread, text });
+  async function sendText(input) {
+    const payload = typeof input === 'string' ? { thread_id: activeThread, text: input } : { thread_id: activeThread, ...input };
+    await apiPost('/api/school/messages', payload);
     await load(activeThread);
   }
 

@@ -45,6 +45,7 @@ export default function SettingsModal({ settings, onClose, onSave }) {
               <select value={langMode} onChange={(e) => setLangMode(e.target.value)}>
                 <option value="en">English</option>
                 <option value="ur">Roman Urdu / Bilingual</option>
+                <option value="ur-script">اردو (Native Urdu RTL)</option>
               </select>
             </div>
           </div>

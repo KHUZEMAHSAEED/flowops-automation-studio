@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { seedWorkspacesAndUsers } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = path.resolve(__dirname, '..');
@@ -155,6 +156,10 @@ export function getDb() {
     for (const [table, seeder] of migrations) {
       const row = instance.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
       if (!row || row.c === 0) seeder(instance, mkt, isUr);
+    }
+    const wsCount = instance.prepare('SELECT COUNT(*) AS c FROM workspaces').get();
+    if (!wsCount || wsCount.c === 0) {
+      seedWorkspacesAndUsers(instance);
     }
   }
   return instance;
@@ -456,6 +461,29 @@ function initSchema(db) {
       payload TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'client',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workspaces (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workspace_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      owner_id INTEGER NOT NULL,
+      is_private INTEGER NOT NULL DEFAULT 0,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      market_mode TEXT NOT NULL DEFAULT 'pk',
+      lang_mode TEXT NOT NULL DEFAULT 'en',
+      agency_name TEXT NOT NULL DEFAULT 'FlowOps Automation Studio',
+      prospect_overrides_json TEXT NOT NULL DEFAULT '{}',
+      share_token TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -499,6 +527,8 @@ export function getAllSettings() {
     telegram_bot_token: '',
     telegram_chat_id: '',
     courier_provider: 'mock',
+    active_workspace_id: '1',
+    jwt_secret: '',
   };
   const rows = getDb().prepare('SELECT key, value FROM settings').all();
   for (const row of rows) {
@@ -588,7 +618,7 @@ function safeJson(str, fallback) {
   }
 }
 
-export function seedDemoData(db = getDb(), initSettings = false, clearOverrides = false) {
+export function seedDemoData(db = getDb(), initSettings = false, clearOverrides = false, resetWorkspaces = false) {
   if (initSettings) {
     const defaults = {
       market_mode: 'pk',
@@ -609,7 +639,7 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
   const modeRow = db.prepare("SELECT value FROM settings WHERE key = 'market_mode'").get();
   const mode = modeRow ? String(modeRow.value) : 'pk';
   const langRow = db.prepare("SELECT value FROM settings WHERE key = 'lang_mode'").get();
-  const isUr = langRow && String(langRow.value) === 'ur';
+  const isUr = langRow && ['ur', 'ur-script'].includes(String(langRow.value));
   const mkt = effectiveMarketConfig();
   const cur = mkt.currency;
   const isPk = mode === 'pk';
@@ -816,6 +846,9 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
   seedFollowupSequences(db, mkt, isUr);
   seedBroadcastCampaigns(db, mkt, isUr);
   seedConnectorEvents(db, mkt);
+  if (initSettings || resetWorkspaces) {
+    seedWorkspacesAndUsers(db);
+  }
 }
 
 export function seedRealEstateData(db, mkt, isUr = false) {

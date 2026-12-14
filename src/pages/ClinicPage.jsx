@@ -44,8 +44,9 @@ export default function ClinicPage({ agencyName, refreshKey, onToast }) {
     await load(res.thread_id);
   }
 
-  async function sendText(text) {
-    await apiPost('/api/clinic/messages', { thread_id: activeThread, text });
+  async function sendText(input) {
+    const payload = typeof input === 'string' ? { thread_id: activeThread, text: input } : { thread_id: activeThread, ...input };
+    await apiPost('/api/clinic/messages', payload);
     await load(activeThread);
   }
 
