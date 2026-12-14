@@ -11,11 +11,12 @@ import RestaurantPage from './pages/RestaurantPage.jsx';
 import SalonPage from './pages/SalonPage.jsx';
 import SchoolPage from './pages/SchoolPage.jsx';
 import ToolsPage from './pages/ToolsPage.jsx';
+import ConnectorsPage from './pages/ConnectorsPage.jsx';
 import BlueprintsPage from './pages/BlueprintsPage.jsx';
 
 function readRoute() {
   const hash = window.location.hash.replace(/^#\/?/, '');
-  return ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'blueprints'].includes(hash) ? hash : 'hub';
+  return ['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school', 'tools', 'connectors', 'blueprints'].includes(hash) ? hash : 'hub';
 }
 
 export default function App() {
@@ -118,6 +119,9 @@ export default function App() {
             <button type="button" className={`nav-link ${route === 'tools' ? 'active' : ''}`} onClick={() => navigate('tools')}>
               KB &amp; Growth
             </button>
+            <button type="button" className={`nav-link ${route === 'connectors' ? 'active' : ''}`} onClick={() => navigate('connectors')}>
+              Connectors
+            </button>
             <button
               type="button"
               className={`nav-link ${route === 'blueprints' ? 'active' : ''}`}
@@ -162,6 +166,7 @@ export default function App() {
         {route === 'salon' && <SalonPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'school' && <SchoolPage agencyName={agencyName} refreshKey={refreshKey} onToast={showToastMsg} />}
         {route === 'tools' && <ToolsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
+        {route === 'connectors' && <ConnectorsPage refreshKey={refreshKey} onNavigate={navigate} onToast={showToastMsg} />}
         {route === 'blueprints' && <BlueprintsPage onNavigate={navigate} onToast={showToastMsg} />}
       </main>
 

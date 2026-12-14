@@ -104,9 +104,18 @@ export default function CodPage({ agencyName, refreshKey, onToast }) {
               Place a test COD order or abandoned cart on the left, confirm/cancel in WhatsApp, and watch RTO savings &amp; Shopify tags update live.
             </p>
           </div>
-          <span className="badge badge-info">
-            Courier: {state.market.cod_courier} · RTO Fee/Return: {formatMoney(state.market.cod_rto_cost, cur)}
-          </span>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="badge badge-info">
+              Courier: {state.market.cod_courier} · RTO Fee/Return: {formatMoney(state.market.cod_rto_cost, cur)}
+            </span>
+            <a
+              href="/api/export/csv?dataset=cod_orders"
+              download="flowops-cod_orders.csv"
+              className="btn btn-outline btn-xs"
+            >
+              Export Orders CSV
+            </a>
+          </div>
         </div>
       </div>
 

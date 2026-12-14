@@ -67,15 +67,20 @@ export default function HubPage({ onNavigate, refreshKey }) {
 
       <div className="card" style={{ marginBottom: '1.15rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
         <div>
-          <strong>Phase 1 Growth Engine Ready:</strong>{' '}
+          <strong>Phase 1 &amp; 2 Connectors Ready:</strong>{' '}
           <span className="muted">
-            {hub.counts.knowledge_docs || 0} KB FAQ Docs (BM25) · {hub.counts.followup_sequences || 0} Active +1h/+24h/+3d Sequences ·{' '}
-            {hub.counts.broadcast_campaigns || 0} Broadcast Campaigns
+            {hub.counts.knowledge_docs || 0} KB Docs (BM25) · {hub.counts.followup_sequences || 0} +1h/+24h/+3d Sequences ·{' '}
+            {hub.counts.broadcast_campaigns || 0} Broadcasts · WhatsApp Cloud API, Shopify/Woo/Meta Webhooks, 4 Couriers &amp; CSV Export
           </span>
         </div>
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('tools')}>
-          Open KB, Follow-Ups &amp; Broadcasts →
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('tools')}>
+            KB &amp; Broadcasts →
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => onNavigate('connectors')}>
+            Phase 2 Connectors →
+          </button>
+        </div>
       </div>
 
       <div className="grid-cards" style={{ marginBottom: '1.25rem' }}>

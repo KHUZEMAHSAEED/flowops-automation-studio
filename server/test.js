@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { createApp } from './index.js';
 import { getDb, seedDemoData, setSetting } from './db.js';
@@ -266,6 +267,158 @@ try {
   assert.equal(cmpRow.status, 'Completed');
   assert.ok(cmpRow.converted_count >= 5 && cmpRow.est_revenue > 0);
 
+  // 3i. Phase 2 Real-World Connectors: WhatsApp Cloud API, Inbound Webhooks, Couriers, Alerts, CSV
+  const connInit = await req('GET', '/api/connectors/state');
+  assert.equal(connInit.settings.wa_mode, 'mock');
+  assert.equal(connInit.couriers.length, 4);
+  assert.equal(connInit.datasets.length, 7);
+  assert.ok(connInit.events.length >= 3);
+
+  await req('POST', '/api/connectors/settings', {
+    wa_mode: 'mock',
+    wa_verify_token: 'flowops-secret-verify',
+    wa_app_secret: 'meta-test-secret-123',
+    wa_default_niche: 'cod',
+    alert_provider: 'mock',
+    courier_provider: 'mock',
+  });
+
+  // Challenge verification GET /api/webhooks/whatsapp
+  const badVerify = await fetch(
+    `${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=12345`
+  );
+  assert.equal(badVerify.status, 403);
+  const goodVerify = await fetch(
+    `${base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=flowops-secret-verify&hub.challenge=CHALLENGE_OK_99`
+  );
+  assert.equal(goodVerify.status, 200);
+  assert.equal(await goodVerify.text(), 'CHALLENGE_OK_99');
+
+  // Inbound Meta Cloud API POST with HMAC-SHA256 verification
+  const waPayload = {
+    object: 'whatsapp_business_account',
+    niche: 'cod',
+    thread_id: 'ORD-1042',
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ profile: { name: 'Hamza Cloud' }, wa_id: '923001112233' }],
+              messages: [{ from: '923001112233', id: 'wamid.test1', type: 'text', text: { body: 'Where is my parcel?' } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const waRaw = JSON.stringify(waPayload);
+  const badSigRes = await fetch(`${base}/api/webhooks/whatsapp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': 'sha256=000000' },
+    body: waRaw,
+  });
+  assert.equal(badSigRes.status, 401);
+
+  const validSig = `sha256=${crypto.createHmac('sha256', 'meta-test-secret-123').update(waRaw).digest('hex')}`;
+  const goodWaRes = await fetch(`${base}/api/webhooks/whatsapp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': validSig },
+    body: waRaw,
+  });
+  assert.equal(goodWaRes.status, 200);
+  const goodWaJson = await goodWaRes.json();
+  assert.equal(goodWaJson.ok, true);
+  assert.equal(goodWaJson.signature_verified, true);
+  assert.ok(goodWaJson.reply.includes('tracking update') || goodWaJson.reply.includes('Estimated Delivery'));
+
+  // Clear wa_app_secret back to offline default after verifying strict HMAC enforcement
+  await req('POST', '/api/connectors/settings', {
+    wa_verify_token: 'flowops-verify-token',
+    wa_app_secret: '',
+  });
+
+  // Outbound sender & test alert endpoints
+  const outRes = await req('POST', '/api/connectors/send-whatsapp', {
+    to: '+92 300 1234567',
+    body: 'Dispatch confirmed via outbound API',
+    niche: 'cod',
+  });
+  assert.equal(outRes.delivery.deliveryMode, 'mock');
+
+  const alertRes = await req('POST', '/api/connectors/test-alert', {
+    event_type: 'medical_guardrail',
+    niche: 'clinic',
+    title: 'Clinic Guardrail Smoke Test',
+    message: 'Patient reported post-op fever.',
+  });
+  assert.equal(alertRes.result.deliveryMode, 'mock');
+
+  // Inbound Shopify, WooCommerce, and Meta Lead webhooks
+  const shpRes = await req('POST', '/api/webhooks/shopify-order', {
+    order_number: 8821,
+    customer: { first_name: 'Salman', last_name: 'Raza', phone: '+92 300 7788990' },
+    shipping_address: { city: 'Lahore', address1: 'House 4, Model Town' },
+    line_items: [{ title: 'Smart Blender Pro', quantity: 1, price: 7900 }],
+    total_price: 7900,
+    currency: 'PKR',
+  });
+  assert.equal(shpRes.source, 'shopify');
+
+  const wooRes = await req('POST', '/api/webhooks/woocommerce-order', {
+    id: 9912,
+    billing: { first_name: 'Nida', last_name: 'Farooq', phone: '+92 321 5544332', city: 'Karachi', address_1: 'DHA Phase 6' },
+    line_items: [{ name: 'LED Ring Light', quantity: 1, total: 3200 }],
+    total: 3200,
+    currency: 'PKR',
+  });
+  assert.equal(wooRes.source, 'woocommerce');
+
+  const codAfterHooks = await req('GET', '/api/cod/state');
+  assert.ok(codAfterHooks.orders.some((o) => o.order_code === shpRes.order_code));
+  assert.ok(codAfterHooks.orders.some((o) => o.order_code === wooRes.order_code));
+
+  const metaAgency = await req('POST', '/api/webhooks/meta-lead', {
+    lead_name: 'Fawad Akhtar',
+    phone: '+92 333 9988776',
+    target_niche: 'agency',
+    ad_name: 'Dental Implants Lead Ad',
+  });
+  assert.equal(metaAgency.target_niche, 'agency');
+  const metaRe = await req('POST', '/api/webhooks/meta-lead', {
+    lead_name: 'Mehwish Tariq',
+    phone: '+92 345 1122334',
+    target_niche: 'realestate',
+  });
+  assert.equal(metaRe.target_niche, 'realestate');
+
+  // Courier adapters & live parcel tracking across 4 providers
+  const courierList = await req('GET', '/api/couriers/list');
+  assert.equal(courierList.couriers.length, 4);
+  for (const name of ['PostEx COD', 'TCS Express', 'Leopards Courier', 'Aramex Express']) {
+    const tr = await req('POST', '/api/couriers/track', { courier: name, tracking_code: 'TRK-778899' });
+    assert.ok(tr.tracking.current_location);
+    assert.ok(tr.tracking.eta);
+    assert.equal(tr.tracking.checkpoints.length, 3);
+  }
+
+  // Human handoff in COD automatically logs an escalation alert event
+  await req('POST', '/api/cod/messages', { thread_id: shpRes.order_code, text: 'Please connect me to human manager' });
+  const connAfterAlert = await req('GET', '/api/connectors/state');
+  assert.ok(connAfterAlert.events.some((e) => e.connector_type === 'alert' && e.event_name.includes('human_handoff')));
+
+  // CSV Export endpoints for all 7 datasets + invalid dataset 400
+  const badCsv = await fetch(`${base}/api/export/csv?dataset=invalid_table`);
+  assert.equal(badCsv.status, 400);
+  for (const ds of connInit.datasets) {
+    const csvRes = await fetch(`${base}/api/export/csv?dataset=${ds}`);
+    assert.equal(csvRes.status, 200);
+    assert.ok((csvRes.headers.get('content-type') || '').includes('text/csv'));
+    const csvBody = await csvRes.text();
+    const lines = csvBody.trim().split('\n');
+    assert.ok(lines.length >= 2, `Expected header + data rows for ${ds}`);
+  }
+
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');
   assert.equal(t1.market_mode, 'intl');
@@ -309,6 +462,9 @@ try {
   assert.equal(fupReset.sequences.length, 4);
   const bcReset = await req('GET', '/api/broadcasts/state');
   assert.equal(bcReset.campaigns.length, 2);
+  const connReset = await req('GET', '/api/connectors/state');
+  assert.equal(connReset.events.length, 2);
+  assert.equal(connReset.settings.wa_app_secret_set, false);
 
   console.log('ALL_NODE_EXPRESS_API_TESTS_PASSED');
 } finally {

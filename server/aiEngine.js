@@ -11,6 +11,8 @@ import {
   tomorrowDate,
 } from './db.js';
 import { searchKnowledgeBase } from './kb.js';
+import { trackParcel } from './couriers.js';
+import { dispatchAlert } from './connectors.js';
 
 async function answerFromKnowledgeBase(niche, queryText, isUr, baseSystemPrompt) {
   const hits = searchKnowledgeBase(niche, queryText, 2);
@@ -219,27 +221,46 @@ export async function handleCodMessage(orderCode, text = '', buttonId = '') {
       order_code: orderCode,
       reason: 'Customer requested human / escalated',
     });
+    await dispatchAlert({
+      event_type: 'human_handoff',
+      niche: 'cod',
+      title: `COD Human Handoff — #${orderCode}`,
+      message: `${order.customer_name} (${order.city}) escalated order #${orderCode}: "${displayText}"`,
+      metadata: { order_code: orderCode, customer: order.customer_name, city: order.city },
+    });
   } else if (
     containsAny(displayText, ['track', 'where', 'parcel', 'status', 'kahan', 'dispatch', 'courier']) &&
     !containsAny(displayText, ['open parcel', 'exchange', 'policy', 'refund'])
   ) {
+    const trackInfo = await trackParcel(order.courier, order.tracking_code, {
+      status: order.status,
+      city: order.city,
+    });
     reply = isUr
-      ? `Order **#${orderCode}** ki live tracking detail:\n• Item: ${order.product_name}\n• Status: **${order.status}**`
-      : `Here is your live tracking update for **#${orderCode}**:\n• Item: ${order.product_name}\n• Status: **${order.status}**\n• Destination: ${order.city}`;
+      ? `Order **#${orderCode}** ki live courier tracking (${trackInfo.courier}):\n• Item: ${order.product_name}\n• Status: **${trackInfo.status}**\n• Hub / Location: ${trackInfo.current_location}\n• Estimated Delivery: **${trackInfo.eta}**`
+      : `Here is your live **${trackInfo.courier}** tracking update for **#${orderCode}**:\n• Item: ${order.product_name}\n• Status: **${trackInfo.status}**\n• Current Hub: ${trackInfo.current_location}\n• Estimated Delivery: **${trackInfo.eta}**`;
     meta = {
       card: {
         type: 'tracking',
         order_code: orderCode,
-        courier: order.courier,
-        tracking_code: order.tracking_code,
-        status: order.status,
+        courier: trackInfo.courier,
+        tracking_code: trackInfo.tracking_code,
+        status: trackInfo.status,
         city: order.city,
+        current_location: trackInfo.current_location,
+        eta: trackInfo.eta,
+        provider_mode: trackInfo.provider_mode,
       },
     };
     if (order.status === 'Pending Confirmation' || order.status === 'Abandoned Cart') {
       buttons = [{ id: `confirm_order:${orderCode}`, label: 'Confirm Order Now' }];
     }
-    logWebhook('cod', 'courier.tracking.lookup', 'inbound', { order_code: orderCode, tracking: order.tracking_code });
+    logWebhook('cod', 'courier.tracking.lookup', 'inbound', {
+      order_code: orderCode,
+      courier: trackInfo.courier,
+      tracking: trackInfo.tracking_code,
+      location: trackInfo.current_location,
+    });
   } else if (
     containsAny(displayText, [
       'price',
@@ -407,6 +428,13 @@ export async function handleClinicMessage(threadId, text = '', buttonId = '') {
       thread_id: threadId,
       trigger_text: displayText,
       action: 'Paused AI + Escalated to Reception',
+    });
+    await dispatchAlert({
+      event_type: 'medical_guardrail',
+      niche: 'clinic',
+      title: `Medical Guardrail Triggered — Thread ${threadId}`,
+      message: `Patient ${thread.patient_name} mentioned clinical keywords ("${displayText}"). AI paused and escalated to front-desk doctor review.`,
+      metadata: { thread_id: threadId, trigger_text: displayText },
     });
     return { status: 'guardrail_handoff', reply };
   }
@@ -711,6 +739,15 @@ export async function handleAgencyMessage(leadCode, text = '', buttonId = '') {
       tier,
       routed_to: tier === 'Hot' ? lead.routing_channel : 'Automated Nurture',
     });
+    if (tier === 'Hot') {
+      await dispatchAlert({
+        event_type: 'hot_lead',
+        niche: 'agency',
+        title: `Hot Agency Lead — ${lead.client_name} (${score}/100)`,
+        message: `${lead.business_name} scored ${score}/100 and is ready for a strategy call via ${lead.routing_channel}.`,
+        metadata: { lead_code: leadCode, score, tier },
+      });
+    }
   } else {
     reply = `Lead **#${leadCode}** is already scored (**${lead.score}/100 — ${lead.tier}**) and currently marked **${lead.status}** for ${lead.client_name}.`;
   }
@@ -795,6 +832,13 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
       ? `Maine automated assistant pause kar diya hai aur **#${leadCode}** ko hamare senior property advisor ko transfer kar diya hai. **${mkt.re_agency_name}** se abhi aap ko call/WhatsApp aayegi.`
       : `I've paused automation and routed **#${leadCode}** straight to a senior property advisor at **${mkt.re_agency_name}**. An agent will follow up with you right away.`;
     logWebhook('realestate', 'realestate.human_handoff_triggered', 'outbound', { lead_code: leadCode });
+    await dispatchAlert({
+      event_type: 'human_handoff',
+      niche: 'realestate',
+      title: `Real Estate Advisor Handoff — #${leadCode}`,
+      message: `${lead.lead_name} requested a property advisor on #${leadCode}: "${displayText}"`,
+      metadata: { lead_code: leadCode },
+    });
     addMessage('realestate', leadCode, 'bot', reply, [], {});
     return { status: 'ok', reply };
   }
@@ -829,6 +873,13 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
       date,
       time,
       score: nextScore,
+    });
+    await dispatchAlert({
+      event_type: 'hot_lead',
+      niche: 'realestate',
+      title: `Hot Property Viewing Booked — ${lead.lead_name}`,
+      message: `Viewing confirmed for ${prop?.title || 'Property'} on ${date} at ${time} (Score ${nextScore}/100).`,
+      metadata: { lead_code: leadCode, prop_code: prop?.prop_code, date, time },
     });
   } else if (buttonId.startsWith('re_book_viewing:')) {
     const propCode = buttonId.slice('re_book_viewing:'.length);
@@ -996,6 +1047,15 @@ export async function handleRealEstateMessage(leadCode, text = '', buttonId = ''
       matched_property: matchedProp?.prop_code || null,
       status,
     });
+    if (tier === 'Hot') {
+      await dispatchAlert({
+        event_type: 'hot_lead',
+        niche: 'realestate',
+        title: `Hot Real Estate Buyer — ${lead.lead_name} (${score}/100)`,
+        message: `Budget: ${budgetLabel}, Area: ${lead.location_answer || 'Preferred Area'}. Matched ${matchedProp?.title || 'top listing'}.`,
+        metadata: { lead_code: leadCode, score, tier, matched_property: matchedProp?.prop_code || null },
+      });
+    }
   } else {
     const prop = matchRealEstateProperty(displayText, properties, lead.property_code);
     const sys = `You are a concise WhatsApp real estate assistant for ${mkt.re_agency_name} (Currency: ${mkt.currency}, Language: ${isUr ? 'Roman Urdu' : 'English'}). Top listings: ${JSON.stringify(properties)}. Lead status: ${lead.status}. Under 65 words.`;
@@ -1054,6 +1114,13 @@ export async function handleRestaurantMessage(orderCode, text = '', buttonId = '
       ? `Maine automated bot pause kar diya hai. **${mkt.rest_name}** ke shift manager **#${orderCode}** par abhi aap se rabta kar rahe hain.`
       : `I've paused automation and alerted the shift manager at **${mkt.rest_name}** to handle **#${orderCode}** directly.`;
     logWebhook('restaurant', 'restaurant.human_handoff', 'outbound', { order_code: orderCode });
+    await dispatchAlert({
+      event_type: 'human_handoff',
+      niche: 'restaurant',
+      title: `Kitchen Shift Manager Alert — #${orderCode}`,
+      message: `${order.customer_name} requested manager attention on order #${orderCode}: "${displayText}"`,
+      metadata: { order_code: orderCode },
+    });
   } else if (buttonId.startsWith('food_add:')) {
     const itemCode = buttonId.slice('food_add:'.length);
     const item = menu.find((m) => m.item_code === itemCode) || menu[0];
@@ -1209,6 +1276,13 @@ export async function handleSalonMessage(threadId, text = '', buttonId = '') {
       ? `Maine automated assistant pause kar diya hai. **${mkt.salon_name}** ki front desk coordinator abhi aap ko reply kareingi.`
       : `I've paused automation and notified the front desk at **${mkt.salon_name}** to assist you directly.`;
     logWebhook('salon', 'salon.human_handoff', 'outbound', { thread_id: threadId });
+    await dispatchAlert({
+      event_type: 'human_handoff',
+      niche: 'salon',
+      title: `Salon Front-Desk Handoff — ${thread.client_name}`,
+      message: `${thread.client_name} asked for human coordinator in thread ${threadId}: "${displayText}"`,
+      metadata: { thread_id: threadId },
+    });
   } else if (buttonId.startsWith('salon_confirm:')) {
     const code = buttonId.slice('salon_confirm:'.length);
     db.prepare("UPDATE salon_bookings SET status = 'Confirmed (Reminder)' WHERE booking_code = ?").run(code);
@@ -1366,6 +1440,13 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
       ? `Maine automated assistant pause kar diya hai. **${mkt.school_name}** ki Admissions Coordinator abhi aap ko call/WhatsApp kar rahi hain.`
       : `I've paused automation and routed **#${inquiryCode}** to our Admissions Coordinator at **${mkt.school_name}** to call you shortly.`;
     logWebhook('school', 'school.counselor_handoff', 'outbound', { inquiry_code: inquiryCode });
+    await dispatchAlert({
+      event_type: 'human_handoff',
+      niche: 'school',
+      title: `School Admissions Counselor Handoff — #${inquiryCode}`,
+      message: `Parent ${inq.parent_name} requested counselor callback for ${inq.student_name}: "${displayText}"`,
+      metadata: { inquiry_code: inquiryCode },
+    });
   } else if (buttonId.startsWith('school_tour:')) {
     const [date = tomorrow, time = '10:30 AM'] = buttonId.slice('school_tour:'.length).split('|');
     const prog = programs.find((p) => p.grade_level === inq.grade_level) || programs[0];
@@ -1397,6 +1478,13 @@ export async function handleSchoolMessage(inquiryCode, text = '', buttonId = '')
       grade: prog.grade_level,
       date,
       time,
+    });
+    await dispatchAlert({
+      event_type: 'hot_lead',
+      niche: 'school',
+      title: `Hot School Tour Booked — ${inq.student_name} (${prog.grade_level})`,
+      message: `Parent ${inq.parent_name} booked ${prog.grade_level} campus tour on ${date} at ${time}.`,
+      metadata: { inquiry_code: inquiryCode, grade: prog.grade_level, date, time },
     });
   } else if (
     containsAny(displayText, ['fee', 'tuition', 'transport', 'van', 'scholarship', 'seat', 'montessori', 'grade', 'o level', 'igcse', 'kitni']) &&

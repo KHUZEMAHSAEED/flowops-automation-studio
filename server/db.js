@@ -150,6 +150,7 @@ export function getDb() {
       ['knowledge_docs', seedKnowledgeDocs],
       ['followup_sequences', seedFollowupSequences],
       ['broadcast_campaigns', seedBroadcastCampaigns],
+      ['connector_events', seedConnectorEvents],
     ];
     for (const [table, seeder] of migrations) {
       const row = instance.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get();
@@ -445,6 +446,16 @@ function initSchema(db) {
       status TEXT NOT NULL DEFAULT 'Draft',
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS connector_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      connector_type TEXT NOT NULL,
+      event_name TEXT NOT NULL,
+      target TEXT NOT NULL DEFAULT '',
+      delivery_mode TEXT NOT NULL DEFAULT 'mock',
+      status TEXT NOT NULL DEFAULT 'Delivered (Mock)',
+      payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
 }
 
@@ -477,6 +488,17 @@ export function getAllSettings() {
     prospect_rest_name: '',
     prospect_salon_name: '',
     prospect_school_name: '',
+    wa_mode: 'mock',
+    wa_verify_token: 'flowops-verify-token',
+    wa_app_secret: '',
+    wa_phone_number_id: '',
+    wa_access_token: '',
+    wa_default_niche: 'cod',
+    alert_provider: 'mock',
+    alert_webhook_url: '',
+    telegram_bot_token: '',
+    telegram_chat_id: '',
+    courier_provider: 'mock',
   };
   const rows = getDb().prepare('SELECT key, value FROM settings').all();
   for (const row of rows) {
@@ -487,6 +509,18 @@ export function getAllSettings() {
 
 export function clearProspectOverrides(db = getDb()) {
   db.prepare("DELETE FROM settings WHERE key LIKE 'prospect_%'").run();
+}
+
+export function logConnectorEvent(connectorType, eventName, target, deliveryMode, status, payload) {
+  getDb()
+    .prepare(
+      'INSERT INTO connector_events (connector_type, event_name, target, delivery_mode, status, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+    .run(connectorType, eventName, target, deliveryMode, status, JSON.stringify(payload, null, 2), nowStamp());
+}
+
+export function getConnectorEvents(limit = 20) {
+  return plainAll(getDb().prepare('SELECT * FROM connector_events ORDER BY id DESC LIMIT ?').all(limit));
 }
 
 export function logWebhook(niche, eventType, direction, payload, status = '200 OK') {
@@ -602,12 +636,13 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
     DELETE FROM knowledge_docs;
     DELETE FROM followup_sequences;
     DELETE FROM broadcast_campaigns;
+    DELETE FROM connector_events;
     DELETE FROM sqlite_sequence WHERE name IN (
       'cod_products', 'cod_orders', 'clinic_services', 'clinic_appointments',
       'agency_clients', 'agency_leads', 'realestate_properties', 'realestate_leads',
       'restaurant_menu', 'restaurant_orders', 'salon_services', 'salon_bookings',
       'school_programs', 'school_inquiries', 'knowledge_docs', 'followup_sequences',
-      'broadcast_campaigns', 'messages', 'webhook_logs'
+      'broadcast_campaigns', 'connector_events', 'messages', 'webhook_logs'
     );
   `);
 
@@ -780,6 +815,7 @@ export function seedDemoData(db = getDb(), initSettings = false, clearOverrides 
   seedKnowledgeDocs(db, mkt, isUr);
   seedFollowupSequences(db, mkt, isUr);
   seedBroadcastCampaigns(db, mkt, isUr);
+  seedConnectorEvents(db, mkt);
 }
 
 export function seedRealEstateData(db, mkt, isUr = false) {
@@ -1199,4 +1235,29 @@ export function seedBroadcastCampaigns(db, mkt) {
     total_delivered: 290,
     total_converted: 43,
   });
+}
+
+export function seedConnectorEvents(db, mkt) {
+  db.exec('DELETE FROM connector_events;');
+  const stmt = db.prepare(
+    'INSERT INTO connector_events (connector_type, event_name, target, delivery_mode, status, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  stmt.run(
+    'whatsapp',
+    'whatsapp.cloud.ready',
+    'Meta Graph v20.0 Sandbox',
+    'mock',
+    'Ready (Offline Mock)',
+    JSON.stringify({ verify_token: 'flowops-verify-token', endpoint: '/api/webhooks/whatsapp' }, null, 2),
+    nowStamp(-1800000)
+  );
+  stmt.run(
+    'courier',
+    'courier.adapter.initialized',
+    mkt.cod_courier,
+    'mock',
+    'Ready (Mock Adapter)',
+    JSON.stringify({ supported: ['PostEx COD', 'TCS Express', 'Leopards Courier', 'Aramex Express'] }, null, 2),
+    nowStamp(-1500000)
+  );
 }

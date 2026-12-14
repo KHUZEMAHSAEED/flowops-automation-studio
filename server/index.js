@@ -8,10 +8,12 @@ import {
   effectiveMarketConfig,
   formatMoney,
   getAllSettings,
+  getConnectorEvents,
   getDb,
   getMessages,
   getSetting,
   getWebhookLogs,
+  logConnectorEvent,
   logWebhook,
   nowStamp,
   plain,
@@ -35,6 +37,14 @@ import {
   schoolAvailableSlots,
 } from './aiEngine.js';
 import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
+import {
+  dispatchAlert,
+  exportDatasetCsv,
+  getExportableDatasets,
+  sendWhatsAppOutbound,
+  verifyMetaSignature,
+} from './connectors.js';
+import { listCourierAdapters, trackParcel } from './couriers.js';
 
 function registerTakeoverRoutes(app, prefix, niche, table, codeCol, eventPrefix) {
   app.post(`${prefix}/human-reply`, (req, res) => {
@@ -57,7 +67,13 @@ function registerTakeoverRoutes(app, prefix, niche, table, codeCol, eventPrefix)
 
 export function createApp() {
   const app = express();
-  app.use(express.json());
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
 
   const randomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
@@ -1345,6 +1361,437 @@ export function createApp() {
       converted: nextConv,
     });
     res.json({ ok: true });
+  });
+
+  // ==================== PHASE 2: REAL-WORLD CONNECTORS ====================
+  async function ingestEcommerceCodOrder({ source, rawOrderCode, customerName, phone, city, address, productName, qty, total, currency }) {
+    const db = getDb();
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const mkt = effectiveMarketConfig();
+    const cleanCode = String(rawOrderCode || `${source === 'shopify' ? 'SHP' : 'WOO'}-${randomInt(2100, 9999)}`).replace(/[^A-Za-z0-9-_]/g, '');
+    const orderCode = db.prepare('SELECT 1 FROM cod_orders WHERE order_code = ?').get(cleanCode)
+      ? `${cleanCode}-${randomInt(10, 99)}`
+      : cleanCode;
+
+    db.prepare(
+      'INSERT INTO cod_orders (order_code, customer_name, phone, city, address, product_name, qty, amount, currency, courier, tracking_code, status, bot_paused, rto_saved, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)'
+    ).run(orderCode, customerName, phone, city, address, productName, qty, total, currency, mkt.cod_courier, 'PENDING', 'Pending Confirmation', nowStamp());
+
+    const promptText = isUr
+      ? `Assalam-o-Alaikum ${customerName}! ${mkt.cod_store_name} par **${qty}x ${productName}** (${formatMoney(total, currency)}) ka naya COD order **#${orderCode}** receive hua hai.\n\nDispatch confirm karne ke liye **YES** ya neeche button press karein:`
+      : `Hi ${customerName}! Thanks for your order **#${orderCode}** at ${mkt.cod_store_name} for **${qty}x ${productName}** (${formatMoney(total, currency)}) via Cash on Delivery.\n\nPlease reply **YES** or tap below to confirm dispatch to *${city}*:`;
+    const buttons = [
+      { id: `confirm_order:${orderCode}`, label: 'YES — Confirm Order' },
+      { id: `cancel_order:${orderCode}`, label: 'Cancel Order' },
+    ];
+
+    addMessage('cod', orderCode, 'bot', promptText, buttons);
+    logWebhook('cod', `${source}.order/created`, 'inbound', {
+      order_code: orderCode,
+      customer: customerName,
+      city,
+      total,
+      currency,
+    });
+    logConnectorEvent(source, `${source}.order.ingested`, orderCode, 'webhook', 'Processed (200)', {
+      order_code: orderCode,
+      product_name: productName,
+      total,
+      currency,
+    });
+
+    const outbound = await sendWhatsAppOutbound({
+      to: phone,
+      body: promptText,
+      buttons,
+      niche: 'cod',
+      threadId: orderCode,
+    });
+    return { orderCode, outbound };
+  }
+
+  function resolveDefaultThreadForNiche(niche, explicitThreadId = '') {
+    if (explicitThreadId) return explicitThreadId;
+    const db = getDb();
+    const queries = {
+      cod: 'SELECT order_code AS tid FROM cod_orders ORDER BY id DESC LIMIT 1',
+      clinic: 'SELECT thread_id AS tid FROM clinic_threads ORDER BY id DESC LIMIT 1',
+      agency: 'SELECT lead_code AS tid FROM agency_leads ORDER BY id DESC LIMIT 1',
+      realestate: 'SELECT lead_code AS tid FROM realestate_leads ORDER BY id DESC LIMIT 1',
+      restaurant: 'SELECT order_code AS tid FROM restaurant_orders ORDER BY id DESC LIMIT 1',
+      salon: 'SELECT thread_id AS tid FROM salon_threads ORDER BY id DESC LIMIT 1',
+      school: 'SELECT inquiry_code AS tid FROM school_inquiries ORDER BY id DESC LIMIT 1',
+    };
+    const row = queries[niche] ? plain(db.prepare(queries[niche]).get()) : null;
+    const fallbacks = {
+      cod: 'ORD-1042',
+      clinic: 'CLINIC-DEMO',
+      agency: 'LD-801',
+      realestate: 'RE-501',
+      restaurant: 'KIT-201',
+      salon: 'SALON-DEMO',
+      school: 'ADM-601',
+    };
+    return row?.tid || fallbacks[niche] || 'ORD-1042';
+  }
+
+  async function dispatchToNicheEngine(niche, threadId, text, buttonId) {
+    switch (niche) {
+      case 'clinic':
+        return handleClinicMessage(threadId, text, buttonId);
+      case 'agency':
+        return handleAgencyMessage(threadId, text, buttonId);
+      case 'realestate':
+        return handleRealEstateMessage(threadId, text, buttonId);
+      case 'restaurant':
+        return handleRestaurantMessage(threadId, text, buttonId);
+      case 'salon':
+        return handleSalonMessage(threadId, text, buttonId);
+      case 'school':
+        return handleSchoolMessage(threadId, text, buttonId);
+      case 'cod':
+      default:
+        return handleCodMessage(threadId, text, buttonId);
+    }
+  }
+
+  app.get('/api/connectors/state', (req, res) => {
+    const settings = getAllSettings();
+    const mkt = effectiveMarketConfig();
+    res.json({
+      ok: true,
+      market: mkt,
+      lang_mode: getSetting('lang_mode', 'en'),
+      settings: {
+        wa_mode: settings.wa_mode || 'mock',
+        wa_verify_token: settings.wa_verify_token || 'flowops-verify-token',
+        wa_app_secret_set: Boolean(settings.wa_app_secret),
+        wa_phone_number_id: settings.wa_phone_number_id || '',
+        wa_access_token_set: Boolean(settings.wa_access_token),
+        wa_default_niche: settings.wa_default_niche || 'cod',
+        alert_provider: settings.alert_provider || 'mock',
+        alert_webhook_url: settings.alert_webhook_url || '',
+        telegram_bot_token_set: Boolean(settings.telegram_bot_token),
+        telegram_chat_id: settings.telegram_chat_id || '',
+        courier_provider: settings.courier_provider || 'mock',
+      },
+      couriers: listCourierAdapters(),
+      datasets: getExportableDatasets(),
+      events: getConnectorEvents(25),
+      webhook_logs: getWebhookLogs('cod', 8),
+    });
+  });
+
+  app.post('/api/connectors/settings', (req, res) => {
+    const body = req.body || {};
+    if (['mock', 'live'].includes(body.wa_mode)) setSetting('wa_mode', body.wa_mode);
+    if (typeof body.wa_verify_token === 'string' && body.wa_verify_token.trim()) {
+      setSetting('wa_verify_token', body.wa_verify_token.trim());
+    }
+    if (typeof body.wa_app_secret === 'string') setSetting('wa_app_secret', body.wa_app_secret.trim());
+    if (typeof body.wa_phone_number_id === 'string') setSetting('wa_phone_number_id', body.wa_phone_number_id.trim());
+    if (typeof body.wa_access_token === 'string') setSetting('wa_access_token', body.wa_access_token.trim());
+    if (['cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school'].includes(body.wa_default_niche)) {
+      setSetting('wa_default_niche', body.wa_default_niche);
+    }
+    if (['mock', 'slack', 'discord', 'telegram'].includes(body.alert_provider)) {
+      setSetting('alert_provider', body.alert_provider);
+    }
+    if (typeof body.alert_webhook_url === 'string') setSetting('alert_webhook_url', body.alert_webhook_url.trim());
+    if (typeof body.telegram_bot_token === 'string') setSetting('telegram_bot_token', body.telegram_bot_token.trim());
+    if (typeof body.telegram_chat_id === 'string') setSetting('telegram_chat_id', body.telegram_chat_id.trim());
+    if (['mock', 'live'].includes(body.courier_provider)) setSetting('courier_provider', body.courier_provider);
+
+    logConnectorEvent('settings', 'connectors.config_updated', body.alert_provider || 'connectors', 'config', 'Saved', {
+      wa_mode: getSetting('wa_mode', 'mock'),
+      alert_provider: getSetting('alert_provider', 'mock'),
+      courier_provider: getSetting('courier_provider', 'mock'),
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/connectors/test-alert', async (req, res) => {
+    const body = req.body || {};
+    const eventType = String(body.event_type || 'hot_lead');
+    const niche = String(body.niche || 'realestate');
+    const title = String(body.title || 'Hot High-Value Lead Detected');
+    const message = String(body.message || 'Lead qualified via WhatsApp Cloud API webhook and ready for immediate closer callback.');
+    const result = await dispatchAlert({
+      event_type: eventType,
+      niche,
+      title,
+      message,
+      metadata: { simulated: true },
+    });
+    res.json({ ok: result.ok, result });
+  });
+
+  app.post('/api/connectors/send-whatsapp', async (req, res) => {
+    const body = req.body || {};
+    const to = String(body.to || '').trim();
+    const message = String(body.body || '').trim();
+    if (!to || !message) return res.status(400).json({ ok: false, error: 'Recipient "to" and message "body" are required' });
+    const delivery = await sendWhatsAppOutbound({
+      to,
+      body: message,
+      buttons: Array.isArray(body.buttons) ? body.buttons : [],
+      niche: String(body.niche || 'cod'),
+      threadId: String(body.thread_id || 'DIRECT'),
+    });
+    res.json({ ok: delivery.ok, delivery });
+  });
+
+  app.get('/api/couriers/list', (req, res) => {
+    res.json({
+      ok: true,
+      provider_mode: getSetting('courier_provider', 'mock'),
+      couriers: listCourierAdapters(),
+    });
+  });
+
+  app.post('/api/couriers/track', async (req, res) => {
+    const db = getDb();
+    const body = req.body || {};
+    let courierName = String(body.courier || '').trim();
+    let trackingCode = String(body.tracking_code || '').trim();
+    let orderContext = {};
+
+    if (body.order_code) {
+      const ord = plain(db.prepare('SELECT * FROM cod_orders WHERE order_code = ?').get(String(body.order_code)));
+      if (!ord) return res.status(404).json({ ok: false, error: 'Order not found' });
+      courierName = courierName || ord.courier;
+      trackingCode = trackingCode || ord.tracking_code;
+      orderContext = { status: ord.status, city: ord.city };
+    }
+
+    if (!trackingCode) return res.status(400).json({ ok: false, error: 'tracking_code or order_code is required' });
+    const tracking = await trackParcel(courierName || 'PostEx COD', trackingCode, orderContext);
+    res.json({ ok: true, tracking });
+  });
+
+  app.get('/api/export/csv', (req, res) => {
+    const dataset = String(req.query.dataset || '').trim();
+    const csv = exportDatasetCsv(dataset);
+    if (csv === null) {
+      return res.status(400).json({ ok: false, error: 'Unsupported dataset', datasets: getExportableDatasets() });
+    }
+    logConnectorEvent('export', 'csv.downloaded', dataset, 'local', 'Exported (200)', { dataset, bytes: csv.length });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="flowops-${dataset}.csv"`);
+    res.status(200).send(csv);
+  });
+
+  app.get('/api/webhooks/whatsapp', (req, res) => {
+    const mode = String(req.query['hub.mode'] || '');
+    const token = String(req.query['hub.verify_token'] || '');
+    const challenge = String(req.query['hub.challenge'] || '');
+    const expectedToken = getSetting('wa_verify_token', 'flowops-verify-token');
+
+    if (mode === 'subscribe' && token && token === expectedToken) {
+      logConnectorEvent('whatsapp', 'webhook.verified', 'meta-cloud-api', getSetting('wa_mode', 'mock'), 'Verified (200)', {
+        mode,
+        challenge_length: challenge.length,
+      });
+      return res.status(200).send(challenge);
+    }
+
+    logConnectorEvent('whatsapp', 'webhook.verify_failed', 'meta-cloud-api', getSetting('wa_mode', 'mock'), 'Forbidden (403)', {
+      mode,
+    });
+    return res.status(403).json({ ok: false, error: 'Invalid verify token' });
+  });
+
+  app.post('/api/webhooks/whatsapp', async (req, res) => {
+    const appSecret = getSetting('wa_app_secret', '');
+    const sigCheck = verifyMetaSignature(req.rawBody || Buffer.from(JSON.stringify(req.body || {})), req.get('x-hub-signature-256'), appSecret);
+    if (sigCheck.checked && !sigCheck.valid) {
+      logConnectorEvent('whatsapp', 'webhook.signature_invalid', 'meta-cloud-api', getSetting('wa_mode', 'mock'), 'Rejected (401)', {});
+      return res.status(401).json({ ok: false, error: 'Invalid X-Hub-Signature-256' });
+    }
+
+    const body = req.body || {};
+    const niche = String(body.niche || req.query.niche || getSetting('wa_default_niche', 'cod'));
+    const entryVal = body.entry?.[0]?.changes?.[0]?.value || {};
+    const msgObj = entryVal.messages?.[0];
+    const contactPhone = msgObj?.from || entryVal.contacts?.[0]?.wa_id || String(body.from || effectiveMarketConfig().phone_placeholder);
+    const contactName = entryVal.contacts?.[0]?.profile?.name || String(body.name || 'WhatsApp User');
+
+    let inboundText = '';
+    let inboundButton = '';
+    if (msgObj?.type === 'interactive') {
+      inboundButton = msgObj.interactive?.button_reply?.id || msgObj.interactive?.list_reply?.id || '';
+      inboundText = msgObj.interactive?.button_reply?.title || msgObj.interactive?.list_reply?.title || inboundButton;
+    } else if (msgObj?.text?.body) {
+      inboundText = msgObj.text.body;
+    } else {
+      inboundText = String(body.text || '').trim();
+      inboundButton = String(body.button_id || '').trim();
+    }
+
+    if (!inboundText && !inboundButton) {
+      logConnectorEvent('whatsapp', 'webhook.status_ack', 'meta-cloud-api', getSetting('wa_mode', 'mock'), 'Acknowledged (200)', {
+        statuses: entryVal.statuses?.length || 0,
+      });
+      return res.json({ ok: true, status: 'acknowledged' });
+    }
+
+    const threadId = resolveDefaultThreadForNiche(niche, String(body.thread_id || ''));
+    const engineResult = await dispatchToNicheEngine(niche, threadId, inboundText, inboundButton);
+    if (engineResult?.error) {
+      return res.status(404).json({ ok: false, error: engineResult.error });
+    }
+
+    let outbound = null;
+    if (engineResult?.reply) {
+      outbound = await sendWhatsAppOutbound({
+        to: contactPhone,
+        body: engineResult.reply,
+        niche,
+        threadId,
+      });
+    }
+
+    logConnectorEvent('whatsapp', 'webhook.inbound_processed', contactPhone, getSetting('wa_mode', 'mock'), 'Processed (200)', {
+      niche,
+      thread_id: threadId,
+      contact_name: contactName,
+      signature_checked: sigCheck.checked,
+      status: engineResult?.status || 'ok',
+    });
+
+    res.json({
+      ok: true,
+      niche,
+      thread_id: threadId,
+      signature_verified: sigCheck.checked ? sigCheck.valid : 'not_configured',
+      engine_status: engineResult?.status || 'ok',
+      reply: engineResult?.reply || null,
+      outbound,
+    });
+  });
+
+  app.post('/api/webhooks/shopify-order', async (req, res) => {
+    const mkt = effectiveMarketConfig();
+    const mode = getSetting('market_mode', 'pk');
+    const body = req.body || {};
+    const firstItem = Array.isArray(body.line_items) && body.line_items[0] ? body.line_items[0] : {};
+    const customerName =
+      [body.customer?.first_name, body.customer?.last_name].filter(Boolean).join(' ').trim() ||
+      String(body.customer_name || (mode === 'pk' ? 'Usman Tariq' : 'Hannah Brooks')).trim();
+    const phone = String(body.phone || body.customer?.phone || body.shipping_address?.phone || mkt.phone_placeholder).trim();
+    const city = String(body.shipping_address?.city || body.city || mkt.cod_cities[0]).trim();
+    const address = String(body.shipping_address?.address1 || body.address || (mode === 'pk' ? 'Street 12, F-10/3' : '420 Oak Avenue')).trim();
+    const productName = String(firstItem.title || body.product_name || 'Wireless Earbuds Pro').trim();
+    const qty = Math.max(1, Number(firstItem.quantity || body.qty || 1));
+    const total = Math.max(1, Number(body.total_price || firstItem.price || (mode === 'pk' ? 3850 : 64)));
+    const currency = String(body.currency || mkt.currency).trim();
+    const rawCode = body.name ? String(body.name).replace('#', '') : body.order_number ? `SHP-${body.order_number}` : '';
+
+    const ingested = await ingestEcommerceCodOrder({
+      source: 'shopify',
+      rawOrderCode: rawCode,
+      customerName,
+      phone,
+      city,
+      address,
+      productName,
+      qty,
+      total,
+      currency,
+    });
+    res.json({ ok: true, source: 'shopify', order_code: ingested.orderCode, status: 'Pending Confirmation', outbound: ingested.outbound });
+  });
+
+  app.post('/api/webhooks/woocommerce-order', async (req, res) => {
+    const mkt = effectiveMarketConfig();
+    const mode = getSetting('market_mode', 'pk');
+    const body = req.body || {};
+    const firstItem = Array.isArray(body.line_items) && body.line_items[0] ? body.line_items[0] : {};
+    const customerName =
+      [body.billing?.first_name, body.billing?.last_name].filter(Boolean).join(' ').trim() ||
+      String(body.customer_name || (mode === 'pk' ? 'Kamran Siddiqui' : 'Rachel Foster')).trim();
+    const phone = String(body.billing?.phone || body.phone || mkt.phone_placeholder).trim();
+    const city = String(body.billing?.city || body.city || mkt.cod_cities[1] || mkt.cod_cities[0]).trim();
+    const address = String(body.billing?.address_1 || body.address || (mode === 'pk' ? 'House 8, DHA Phase 5' : '780 Pine Street')).trim();
+    const productName = String(firstItem.name || body.product_name || 'Smartwatch Ultra').trim();
+    const qty = Math.max(1, Number(firstItem.quantity || body.qty || 1));
+    const total = Math.max(1, Number(body.total || firstItem.total || (mode === 'pk' ? 6200 : 89)));
+    const currency = String(body.currency || mkt.currency).trim();
+    const rawCode = body.number || body.id ? `WOO-${body.number || body.id}` : '';
+
+    const ingested = await ingestEcommerceCodOrder({
+      source: 'woocommerce',
+      rawOrderCode: rawCode,
+      customerName,
+      phone,
+      city,
+      address,
+      productName,
+      qty,
+      total,
+      currency,
+    });
+    res.json({ ok: true, source: 'woocommerce', order_code: ingested.orderCode, status: 'Pending Confirmation', outbound: ingested.outbound });
+  });
+
+  app.post('/api/webhooks/meta-lead', async (req, res) => {
+    const db = getDb();
+    const mkt = effectiveMarketConfig();
+    const mode = getSetting('market_mode', 'pk');
+    const isUr = getSetting('lang_mode', 'en') === 'ur';
+    const body = req.body || {};
+
+    const entryLead = body.entry?.[0]?.changes?.[0]?.value || {};
+    const fieldMap = new Map();
+    for (const f of entryLead.field_data || []) {
+      if (f?.name && Array.isArray(f.values) && f.values[0]) {
+        fieldMap.set(f.name, f.values[0]);
+      }
+    }
+
+    const leadName = String(fieldMap.get('full_name') || body.lead_name || (mode === 'pk' ? 'Zainab Waheed' : 'Lucas Meyer')).trim();
+    const phone = String(fieldMap.get('phone_number') || body.phone || mkt.phone_placeholder).trim();
+    const source = String(body.form_name || body.ad_name || (entryLead.ad_id ? `Meta Lead Ad (${entryLead.ad_id})` : 'Meta Lead Ad Webhook')).trim();
+    const targetNiche = body.target_niche === 'realestate' ? 'realestate' : 'agency';
+    const note = String(body.inquiry_note || fieldMap.get('city') || 'Instant Lead Form Submission').trim();
+
+    if (targetNiche === 'realestate') {
+      const leadCode = `RE-${randomInt(550, 999)}`;
+      const firstProp = plain(db.prepare('SELECT prop_code, title FROM realestate_properties ORDER BY id ASC LIMIT 1').get());
+      const propCode = String(body.property_code || firstProp?.prop_code || '').trim();
+      db.prepare(
+        'INSERT INTO realestate_leads (lead_code, lead_name, phone, source, property_code, score, tier, status, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, ?)'
+      ).run(leadCode, leadName, phone, source, propCode, 'Qualifying', 'Qualifying', nowStamp());
+
+      const greeting = isUr
+        ? `Assalam-o-Alaikum ${leadName}! **${mkt.re_agency_name}** par Meta Lead Ad form fill karne ka shukriya. Aap ka budget aur preferred area bata dein taake main verified options aur viewing slot bhej sakun.`
+        : `Hi ${leadName}! Thanks for submitting your property request to **${mkt.re_agency_name}** via Meta Lead Ads. What target budget and area are you looking for so I can match verified listings?`;
+      addMessage('realestate', leadCode, 'bot', greeting);
+      logWebhook('realestate', 'meta.leadgen.received', 'inbound', { lead_code: leadCode, lead_name: leadName, source });
+      logConnectorEvent('meta_lead', 'meta.lead.ingested', leadCode, 'webhook', 'Routed (Real Estate)', { lead_code: leadCode, lead_name: leadName });
+      const outbound = await sendWhatsAppOutbound({ to: phone, body: greeting, niche: 'realestate', threadId: leadCode });
+      return res.json({ ok: true, target_niche: 'realestate', lead_code: leadCode, outbound });
+    }
+
+    const firstClient = plain(db.prepare('SELECT id, name FROM agency_clients ORDER BY id ASC LIMIT 1').get());
+    const clientId = Number(body.client_id || firstClient?.id || 1);
+    const client = plain(db.prepare('SELECT * FROM agency_clients WHERE id = ?').get(clientId));
+    if (!client) return res.status(404).json({ ok: false, error: 'Agency client not found' });
+
+    const leadCode = `LD-${randomInt(850, 999)}`;
+    const speed = randomInt(3, 6);
+    db.prepare(
+      'INSERT INTO agency_leads (lead_code, client_id, lead_name, phone, source, inquiry_note, score, tier, status, response_seconds, bot_paused, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)'
+    ).run(leadCode, client.id, leadName, phone, source, note, 'Qualifying', 'Qualifying', speed, nowStamp());
+
+    const greeting = isUr
+      ? `Assalam-o-Alaikum ${leadName}! **${client.name}** se ${source} par rabta karne ka shukriya *(${speed}s mein reply)*. Aap kis service aur budget mein interested hain?`
+      : `Hi ${leadName}! Thanks for contacting **${client.name}** via ${source} *(replied in ${speed}s)*. What service or timeline are you aiming for?`;
+    addMessage('agency', leadCode, 'bot', greeting);
+    logWebhook('agency', 'meta.leadgen.received', 'inbound', { client: client.name, lead_code: leadCode, lead_name: leadName, source });
+    logConnectorEvent('meta_lead', 'meta.lead.ingested', leadCode, 'webhook', 'Routed (Agency)', { lead_code: leadCode, client: client.name });
+    const outbound = await sendWhatsAppOutbound({ to: phone, body: greeting, niche: 'agency', threadId: leadCode });
+    return res.json({ ok: true, target_niche: 'agency', lead_code: leadCode, client_id: client.id, outbound });
   });
 
   // Serve React production build when present

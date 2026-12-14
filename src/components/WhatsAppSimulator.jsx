@@ -35,6 +35,16 @@ function RichCard({ card }) {
         <div style={{ fontSize: '0.78rem', fontWeight: 700, margin: '0.35rem 0 0.2rem' }}>
           Order #{card.order_code} · {card.city}
         </div>
+        {(card.current_location || card.eta) && (
+          <div className="muted" style={{ fontSize: '0.72rem', marginBottom: '0.3rem' }}>
+            {card.current_location && <div>Hub: {card.current_location}</div>}
+            {card.eta && (
+              <div>
+                ETA: <strong>{card.eta}</strong> {card.provider_mode ? `(${card.provider_mode} adapter)` : ''}
+              </div>
+            )}
+          </div>
+        )}
         <div className="track-steps">
           <span className={step >= 1 ? 'done' : ''}>Ordered</span>
           <span className={step >= 2 ? 'done' : ''}>Confirmed</span>
