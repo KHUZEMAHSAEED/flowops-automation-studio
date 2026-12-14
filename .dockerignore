@@ -1,0 +1,11 @@
+node_modules
+dist
+data
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.git
+.env
+.env.*
+!.env.example
+npm-debug.log*

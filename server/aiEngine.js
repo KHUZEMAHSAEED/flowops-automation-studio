@@ -3,6 +3,7 @@ import {
   effectiveMarketConfig,
   formatMoney,
   getDb,
+  getSecretSetting,
   getSetting,
   logWebhook,
   nowStamp,
@@ -106,7 +107,8 @@ function randomInt(min, max) {
 
 export async function callLiveLlm(systemPrompt, userPrompt) {
   const provider = getSetting('ai_provider', 'demo');
-  const apiKey = getSetting('ai_api_key', '').trim();
+  const envKey = provider === 'gemini' ? process.env.GEMINI_API_KEY : provider === 'openai' ? process.env.OPENAI_API_KEY : '';
+  const apiKey = (getSecretSetting('ai_api_key', '') || envKey || '').trim();
   if (provider === 'demo' || !apiKey) return null;
 
   try {

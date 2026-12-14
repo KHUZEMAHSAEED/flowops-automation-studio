@@ -348,6 +348,27 @@ export default function HubPage({ onNavigate, refreshKey }) {
                 <td>Share grade tuition &amp; seat availability → capture transport need → book Campus Tour Pass slot.</td>
                 <td>{isPk ? 'PKR 55k setup + 22k/mo' : 'USD 1,100 setup + 400/mo'}</td>
               </tr>
+              <tr>
+                <td><strong>KB &amp; Follow-Ups</strong></td>
+                <td>Any Retainer Prospect</td>
+                <td>&quot;Do half your ad leads vanish after asking one price question?&quot;</td>
+                <td>Upload <code>.txt</code> FAQ for instant BM25 answers, dispatch <code>+1h/+24h/+3d</code> nudges &amp; broadcast funnel.</td>
+                <td>{isPk ? '+PKR 10k/mo add-on' : '+USD 200/mo add-on'}</td>
+              </tr>
+              <tr>
+                <td><strong>Real Connectors</strong></td>
+                <td>Technical Ops / Founder</td>
+                <td>&quot;Does this connect directly to our Shopify, Meta Leads, Slack &amp; courier tracking?&quot;</td>
+                <td>Open <strong>Connectors</strong> → fire Shopify/Woo/Meta webhooks, track PostEx/TCS/Leopards/Aramex &amp; export CSV.</td>
+                <td>Included in Pro/Enterprise</td>
+              </tr>
+              <tr>
+                <td><strong>Workspaces &amp; Closing</strong></td>
+                <td>Agency / Enterprise Buyer</td>
+                <td>&quot;Can you show us Urdu RTL, voice/photo receipts, ROI charts &amp; a formal PDF quote?&quot;</td>
+                <td>Launch <strong>Guided Tour</strong>, send a Voice/Receipt photo, flip <strong>اردو RTL</strong>, open <strong>Analytics</strong> &amp; print Tiered PDF.</td>
+                <td>Enterprise / White-Label</td>
+              </tr>
             </tbody>
           </table>
         </div>

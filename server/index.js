@@ -11,8 +11,10 @@ import {
   getConnectorEvents,
   getDb,
   getMessages,
+  getSecretSetting,
   getSetting,
   getWebhookLogs,
+  hasSecretSetting,
   logConnectorEvent,
   logWebhook,
   nowStamp,
@@ -48,6 +50,7 @@ import {
   verifyPassword,
 } from './auth.js';
 import { buildImportableBlueprints, computeAnalyticsOverview } from './analytics.js';
+import { createRateLimiter, sendError, validateMiddleware } from './security.js';
 import { chunkKnowledgeText, searchKnowledgeBase } from './kb.js';
 import {
   dispatchAlert,
@@ -98,15 +101,53 @@ function registerMessageRoute(app, prefix, niche, handler, defaultThread = '') {
   });
 }
 
-export function createApp() {
+export function createApp(options = {}) {
   const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    next();
+  });
   app.use(
     express.json({
+      limit: '1mb',
       verify: (req, _res, buf) => {
         req.rawBody = buf;
       },
     })
   );
+  app.use((err, _req, res, next) => {
+    if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
+      return sendError(res, 400, 'Invalid JSON request body', 'INVALID_JSON');
+    }
+    return next(err);
+  });
+
+  const apiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: options.rateLimitMax || Number(process.env.RATE_LIMIT_MAX || 300),
+    prefix: 'api',
+  });
+  const authLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: options.authRateLimitMax || Number(process.env.RATE_LIMIT_AUTH_MAX || 40),
+    prefix: 'auth',
+    message: 'Too many authentication attempts — wait a minute and retry.',
+  });
+  app.use('/api', apiLimiter);
+  app.use('/api/auth', authLimiter);
+
+  app.get('/api/health', (_req, res) => {
+    const db = getDb();
+    const row = db.prepare('SELECT 1 AS alive').get();
+    res.json({
+      ok: true,
+      status: row?.alive === 1 ? 'healthy' : 'degraded',
+      uptime_sec: Math.round(process.uptime()),
+      db: 'connected',
+      version: '1.0.0',
+    });
+  });
 
   const randomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
@@ -123,7 +164,7 @@ export function createApp() {
         market_mode: settings.market_mode,
         lang_mode: settings.lang_mode || 'en',
         ai_provider: settings.ai_provider,
-        ai_configured: Boolean(settings.ai_api_key),
+        ai_configured: hasSecretSetting('ai_api_key') || Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY),
         active_workspace_id: Number(settings.active_workspace_id || 1),
       },
       active_workspace: sanitizeWorkspace(activeWs),
@@ -144,7 +185,16 @@ export function createApp() {
     });
   });
 
-  app.post('/api/settings', (req, res) => {
+  app.post(
+    '/api/settings',
+    validateMiddleware({
+      agency_name: { type: 'string', minLen: 2, maxLen: 120 },
+      market_mode: { type: 'string', enum: ['pk', 'intl'] },
+      lang_mode: { type: 'string', enum: ['en', 'ur', 'ur-script'] },
+      ai_provider: { type: 'string', enum: ['demo', 'gemini', 'openai'] },
+      ai_api_key: { type: 'string', maxLen: 500 },
+    }),
+    (req, res) => {
     const db = getDb();
     const body = req.body || {};
     const oldMarket = getSetting('market_mode', 'pk');
@@ -1149,7 +1199,14 @@ export function createApp() {
     });
   });
 
-  app.post('/api/kb/docs', (req, res) => {
+  app.post(
+    '/api/kb/docs',
+    validateMiddleware({
+      niche: { type: 'string', enum: ['all', 'cod', 'clinic', 'agency', 'realestate', 'restaurant', 'salon', 'school'] },
+      title: { type: 'string', required: true, minLen: 2, maxLen: 160 },
+      content: { type: 'string', required: true, minLen: 5, maxLen: 50000 },
+    }),
+    (req, res) => {
     const db = getDb();
     const { niche = 'all', title = '', content = '' } = req.body || {};
     if (!String(title).trim() || !String(content).trim()) {
@@ -1277,7 +1334,14 @@ export function createApp() {
     });
   });
 
-  app.post('/api/broadcasts', (req, res) => {
+  app.post(
+    '/api/broadcasts',
+    validateMiddleware({
+      title: { type: 'string', required: true, minLen: 2, maxLen: 140 },
+      segment: { type: 'string', maxLen: 120 },
+      template_body: { type: 'string', required: true, minLen: 5, maxLen: 2000 },
+    }),
+    (req, res) => {
     const db = getDb();
     const mkt = effectiveMarketConfig();
     const body = req.body || {};
@@ -1466,13 +1530,13 @@ export function createApp() {
       settings: {
         wa_mode: settings.wa_mode || 'mock',
         wa_verify_token: settings.wa_verify_token || 'flowops-verify-token',
-        wa_app_secret_set: Boolean(settings.wa_app_secret),
+        wa_app_secret_set: hasSecretSetting('wa_app_secret'),
         wa_phone_number_id: settings.wa_phone_number_id || '',
-        wa_access_token_set: Boolean(settings.wa_access_token),
+        wa_access_token_set: hasSecretSetting('wa_access_token') || Boolean(process.env.WHATSAPP_ACCESS_TOKEN),
         wa_default_niche: settings.wa_default_niche || 'cod',
         alert_provider: settings.alert_provider || 'mock',
         alert_webhook_url: settings.alert_webhook_url || '',
-        telegram_bot_token_set: Boolean(settings.telegram_bot_token),
+        telegram_bot_token_set: hasSecretSetting('telegram_bot_token') || Boolean(process.env.TELEGRAM_BOT_TOKEN),
         telegram_chat_id: settings.telegram_chat_id || '',
         courier_provider: settings.courier_provider || 'mock',
       },
@@ -1527,7 +1591,13 @@ export function createApp() {
     res.json({ ok: result.ok, result });
   });
 
-  app.post('/api/connectors/send-whatsapp', async (req, res) => {
+  app.post(
+    '/api/connectors/send-whatsapp',
+    validateMiddleware({
+      to: { type: 'string', required: true, minLen: 5, maxLen: 30 },
+      body: { type: 'string', required: true, minLen: 1, maxLen: 2000 },
+    }),
+    async (req, res) => {
     const body = req.body || {};
     const to = String(body.to || '').trim();
     const message = String(body.body || '').trim();
@@ -1550,7 +1620,14 @@ export function createApp() {
     });
   });
 
-  app.post('/api/couriers/track', async (req, res) => {
+  app.post(
+    '/api/couriers/track',
+    validateMiddleware({
+      courier: { type: 'string', maxLen: 60 },
+      tracking_code: { type: 'string', maxLen: 60 },
+      order_code: { type: 'string', maxLen: 40 },
+    }),
+    async (req, res) => {
     const db = getDb();
     const body = req.body || {};
     let courierName = String(body.courier || '').trim();
@@ -1603,7 +1680,7 @@ export function createApp() {
   });
 
   app.post('/api/webhooks/whatsapp', async (req, res) => {
-    const appSecret = getSetting('wa_app_secret', '');
+    const appSecret = getSecretSetting('wa_app_secret', '');
     const sigCheck = verifyMetaSignature(req.rawBody || Buffer.from(JSON.stringify(req.body || {})), req.get('x-hub-signature-256'), appSecret);
     if (sigCheck.checked && !sigCheck.valid) {
       logConnectorEvent('whatsapp', 'webhook.signature_invalid', 'meta-cloud-api', getSetting('wa_mode', 'mock'), 'Rejected (401)', {});
@@ -1808,7 +1885,17 @@ export function createApp() {
   });
 
   // ==================== PHASE 3: WORKSPACES, AUTH, SHARE, ANALYTICS, MEDIA & N8N ====================
-  app.post('/api/auth/register', (req, res) => {
+  app.post(
+    '/api/auth/register',
+    validateMiddleware({
+      email: { type: 'email', required: true, maxLen: 160 },
+      password: { type: 'string', required: true, minLen: 4, maxLen: 128 },
+      name: { type: 'string', maxLen: 80 },
+      workspace_name: { type: 'string', maxLen: 100 },
+      market_mode: { type: 'string', enum: ['pk', 'intl'] },
+      lang_mode: { type: 'string', enum: ['en', 'ur', 'ur-script'] },
+    }),
+    (req, res) => {
     const db = getDb();
     const body = req.body || {};
     const email = String(body.email || '').trim().toLowerCase();
@@ -1845,7 +1932,13 @@ export function createApp() {
     res.json({ ok: true, token, user, workspace });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post(
+    '/api/auth/login',
+    validateMiddleware({
+      email: { type: 'email', required: true, maxLen: 160 },
+      password: { type: 'string', required: true, minLen: 1, maxLen: 128 },
+    }),
+    (req, res) => {
     const db = getDb();
     const body = req.body || {};
     const email = String(body.email || '').trim().toLowerCase();
@@ -1880,7 +1973,15 @@ export function createApp() {
     });
   });
 
-  app.post('/api/workspaces', (req, res) => {
+  app.post(
+    '/api/workspaces',
+    validateMiddleware({
+      name: { type: 'string', required: true, minLen: 2, maxLen: 100 },
+      agency_name: { type: 'string', maxLen: 120 },
+      market_mode: { type: 'string', enum: ['pk', 'intl'] },
+      lang_mode: { type: 'string', enum: ['en', 'ur', 'ur-script'] },
+    }),
+    (req, res) => {
     const db = getDb();
     const user = extractAuthUser(req);
     const body = req.body || {};
@@ -2048,6 +2149,16 @@ export function createApp() {
     res.json({ ok: true, base_url: baseUrl, blueprints });
   });
 
+  // Consistent 404 & Error Handling on /api/*
+  app.use('/api', (_req, res) => {
+    sendError(res, 404, 'API endpoint not found', 'NOT_FOUND');
+  });
+
+  app.use((err, _req, res, _next) => {
+    const status = Number(err?.status || 500);
+    sendError(res, status, err?.message || 'Internal server error', err?.code || 'INTERNAL_ERROR');
+  });
+
   // Serve React production build when present
   const distDir = path.join(APP_ROOT, 'dist');
   if (fs.existsSync(distDir)) {
@@ -2064,8 +2175,9 @@ export function createApp() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(APP_ROOT, 'server/index.js');
 if (isMain) {
   const port = Number(process.env.PORT || 3001);
+  const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
   const app = createApp();
-  app.listen(port, '127.0.0.1', () => {
-    console.log(`FlowOps Node/Express server running at http://127.0.0.1:${port}`);
+  app.listen(port, host, () => {
+    console.log(`FlowOps Node/Express server running at http://${host}:${port}`);
   });
 }

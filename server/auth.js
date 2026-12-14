@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
-import { clearProspectOverrides, getAllSettings, getDb, getSetting, nowStamp, plain, plainAll, setSetting } from './db.js';
+import { clearProspectOverrides, getAllSettings, getDb, getSecretSetting, getSetting, nowStamp, plain, plainAll, setSetting } from './db.js';
 
 function getJwtSecret() {
-  let secret = getSetting('jwt_secret', '').trim();
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim()) {
+    return process.env.JWT_SECRET.trim();
+  }
+  let secret = getSecretSetting('jwt_secret', '').trim();
   if (!secret) {
     secret = crypto.randomBytes(32).toString('hex');
     setSetting('jwt_secret', secret);

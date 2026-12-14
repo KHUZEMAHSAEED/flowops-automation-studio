@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { createApp } from './index.js';
-import { getDb, seedDemoData, setSetting } from './db.js';
+import { getDb, getSecretSetting, seedDemoData, setSetting } from './db.js';
 
 const server = http.createServer(createApp());
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -530,6 +530,74 @@ try {
   const parsedWorkflow = JSON.parse(await codDl.text());
   assert.ok(Array.isArray(parsedWorkflow.nodes) && parsedWorkflow.connections);
   assert.ok(JSON.stringify(parsedWorkflow).includes('/api/webhooks/shopify-order'));
+
+  // 3k. Phase 4 Quality & Security: Healthcheck, Encryption at Rest, Validation, Consistent Errors & Rate Limit
+  const health = await req('GET', '/api/health');
+  assert.equal(health.status, 'healthy');
+  assert.equal(health.db, 'connected');
+
+  // Encrypt AI API key & Connector secrets at rest; NEVER expose raw/encrypted secret over HTTP
+  const testAiKey = 'AIzaSySecretKeyCheck9988';
+  await req('POST', '/api/settings', { ai_provider: 'gemini', ai_api_key: testAiKey });
+  const dbSecretRow = getDb().prepare("SELECT value FROM settings WHERE key = 'ai_api_key'").get();
+  assert.ok(dbSecretRow.value.startsWith('enc:v1:'), 'AI API key must be encrypted in SQLite');
+  assert.ok(!dbSecretRow.value.includes(testAiKey), 'Plaintext API key must never sit in SQLite');
+  assert.equal(getSecretSetting('ai_api_key', ''), testAiKey);
+
+  const hubSecretCheck = await fetch(`${base}/api/hub`);
+  const hubSecretText = await hubSecretCheck.text();
+  assert.ok(!hubSecretText.includes(testAiKey) && !hubSecretText.includes('enc:v1:'), 'Secret leaked in /api/hub');
+  assert.equal(JSON.parse(hubSecretText).settings.ai_configured, true);
+
+  await req('POST', '/api/connectors/settings', { wa_access_token: 'EAAGTestSecret77', telegram_bot_token: '9988:TGSecret' });
+  const connText = await (await fetch(`${base}/api/connectors/state`)).text();
+  assert.ok(!connText.includes('EAAGTestSecret77') && !connText.includes('9988:TGSecret') && !connText.includes('enc:v1:'));
+
+  // Reset AI provider/key back to offline Smart Demo default
+  await req('POST', '/api/settings', { ai_provider: 'demo', ai_api_key: '' });
+  await req('POST', '/api/connectors/settings', { wa_access_token: '', telegram_bot_token: '' });
+
+  // Input validation & consistent error JSON envelopes
+  const invalidEmailRes = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'not-an-email', password: 'abc' }),
+  });
+  assert.equal(invalidEmailRes.status, 400);
+  const invalidEmailJson = await invalidEmailRes.json();
+  assert.equal(invalidEmailJson.ok, false);
+  assert.equal(invalidEmailJson.code, 'VALIDATION_ERROR');
+
+  const malformedJsonRes = await fetch(`${base}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{ bad-json',
+  });
+  assert.equal(malformedJsonRes.status, 400);
+  assert.equal((await malformedJsonRes.json()).code, 'INVALID_JSON');
+
+  const notFoundApi = await fetch(`${base}/api/non-existent-endpoint`);
+  assert.equal(notFoundApi.status, 404);
+  assert.equal((await notFoundApi.json()).code, 'NOT_FOUND');
+
+  // Sliding-window rate limiter returns 429 + X-RateLimit-* headers
+  const rlServer = http.createServer(createApp({ rateLimitMax: 3 }));
+  await new Promise((resolve) => rlServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const rlBase = `http://127.0.0.1:${rlServer.address().port}`;
+    for (let i = 0; i < 3; i++) {
+      const okRes = await fetch(`${rlBase}/api/health`);
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get('x-ratelimit-limit'), '3');
+    }
+    const blockedRes = await fetch(`${rlBase}/api/health`);
+    assert.equal(blockedRes.status, 429);
+    const blockedJson = await blockedRes.json();
+    assert.equal(blockedJson.ok, false);
+    assert.equal(blockedJson.code, 'RATE_LIMITED');
+  } finally {
+    rlServer.close();
+  }
 
   // 4. Market toggle intl -> pk & full reset clears overrides
   const t1 = await req('POST', '/api/market/toggle');

@@ -138,6 +138,12 @@ Seven high-intent niches were designed with clear offers, pricing tiers, workflo
 * **Voice-Note & Photo Attachment Simulation (`WhatsAppSimulator.jsx`, `handleMediaMessage`):** Simulated WhatsApp audio waveforms (`Voice`) and photo attachments (`Photo` — Easypaisa/payment receipts, clinic prescriptions triggering safety guardrails, damaged item escalation, or local file uploads) with `media_ack` cards.
 * **Importable n8n Blueprints (`buildImportableBlueprints`, `BlueprintsPage.jsx`):** Outputs valid n8n v1 workflow JSON (`nodes` + `connections`) pre-wired to real `/api/webhooks/*`, `/api/couriers/track`, and `/api/export/csv` URLs with one-click per-niche or bundle `.json` download.
 
+### Phase 7: Quality, Security & Production Deployment (Phase 4 Build)
+* **AES-256-GCM Encryption at Rest (`server/security.js`, `server/db.js`):** Encrypts `ai_api_key`, `wa_app_secret`, `wa_access_token`, `telegram_bot_token`, and `jwt_secret` inside SQLite (`enc:v1:...`), auto-migrates any legacy plaintext secrets on boot, and never exposes raw or encrypted keys back to any client response.
+* **Schema Validation, Rate Limiting & Error Standardization:** Built zero-dep request validators (`VALIDATION_ERROR`), sliding-window per-IP rate limiters (`429 RATE_LIMITED` + `X-RateLimit-*` headers), malformed JSON rejection (`INVALID_JSON`), consistent `/api/*` 404/500 JSON formatting, and container healthcheck (`GET /api/health`).
+* **Deployment Readiness (`Dockerfile`, `.dockerignore`, `.env.example`, `DEPLOY.md`):** Multi-stage Node 22 Alpine container build with `/app/data` persistent volume support (`FLOWOPS_DATA_DIR`), `0.0.0.0` production binding, and deployment instructions for Render, Railway, and VPS/Nginx.
+* **Updated Sales Call Cheat Sheet (`HubPage.jsx`):** Added live 2-minute sales call hooks and demo moves covering all 7 niches plus KB/Follow-Ups, Connectors, and Workspaces/Analytics/Urdu RTL.
+
 ---
 
 ## 3. Repository Structure
@@ -147,6 +153,10 @@ d:\laragon\www\ideas\
 ├── index.html                        # React SPA entry HTML
 ├── package.json                      # Scripts: dev, build, start, test
 ├── vite.config.js                    # Vite config + /api proxy to :3001
+├── Dockerfile                        # Multi-stage Node 22 production container
+├── .dockerignore                     # Exclude node_modules, sqlite & env files
+├── .env.example                      # Documented environment variables template
+├── DEPLOY.md                         # Render, Railway & VPS/Nginx deploy guide
 ├── README.md                         # Project documentation
 ├── data/
 │   └── demo.sqlite                   # Persistent SQLite database (auto-seeded)
@@ -160,6 +170,7 @@ d:\laragon\www\ideas\
 │   ├── couriers.js                   # PostEx, TCS, Leopards & Aramex tracking adapter interface
 │   ├── auth.js                       # scrypt password hashing, HS256 JWT & workspaces helper
 │   ├── analytics.js                  # SQLite ROI analytics & importable n8n blueprint builder
+│   ├── security.js                   # AES-256-GCM encryption, input validator & rate limiter
 │   └── test.js                       # End-to-end API & workflow integration tests
 └── src/
     ├── main.jsx                      # React root mount
@@ -197,7 +208,7 @@ d:\laragon\www\ideas\
 
 | Table | Purpose |
 | :--- | :--- |
-| `settings` | Stores `market_mode` (`pk`/`intl`), `lang_mode` (`en`/`ur`), `agency_name`, `ai_provider`, `ai_api_key`, and `prospect_*` branding overrides. |
+| `settings` | Stores `market_mode`, `lang_mode`, `agency_name`, `prospect_*`, plus AES-256-GCM encrypted API/connector secrets (`enc:v1:...`). |
 | `webhook_logs` | Inbound/outbound JSON execution trace displayed on each niche dashboard. |
 | `messages` | Persistent WhatsApp chat threads (`sender`, `body`, interactive `buttons`, `meta` cards/flags). |
 | `cod_products` | Store product catalog with `price_pk`, `price_intl`, stock, and delivery timelines. |
@@ -285,6 +296,9 @@ d:\laragon\www\ideas\
   * `GET /api/analytics/overview` — Live response speed, conversion rate, RTO savings, no-shows reduced, revenue impact & funnel metrics.
   * `POST /api/media/simulate` (plus `media_type` on all `/api/*/messages` & `/api/webhooks/whatsapp`) — Audio voice notes & photo attachment handling.
   * `GET /api/blueprints/export` — Importable n8n v1 JSON blueprints pre-wired to real server endpoints.
+* **Health & Security (Phase 4):**
+  * `GET /api/health` — Database & container healthcheck status.
+  * Standardized `400 VALIDATION_ERROR` / `INVALID_JSON`, `404 NOT_FOUND`, `429 RATE_LIMITED`, and `500 INTERNAL_ERROR` JSON envelopes across all `/api/*` endpoints.
 
 ---
 
@@ -313,13 +327,12 @@ npm run dev
 ```bash
 npm test
 ```
-Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Meta WhatsApp Cloud API challenge & HMAC-SHA256 webhooks, Shopify/WooCommerce/Meta Lead inbound webhooks, 4 Courier tracking adapters, Escalation Alerts, CSV exports across all 7 tables, multi-tenant JWT auth & workspace isolation, shareable read-only preview links, analytics telemetry, Native Urdu (`اردو`) RTL voice/image media simulation, importable n8n blueprint downloads, Prospect Rebranding, rich WhatsApp cards, and full reset/market toggling.
+Runs `server/test.js` against an ephemeral HTTP server, verifying all 7 niches (COD, Clinic, Agency, Real Estate, Restaurant, Salon, School), BM25 Knowledge Base upload/retrieval across bots, `+1h/+24h/+3d` follow-up sequences + auto-stop on reply, segmented Broadcast Campaigns, Meta WhatsApp Cloud API challenge & HMAC-SHA256 webhooks, Shopify/WooCommerce/Meta Lead inbound webhooks, 4 Courier tracking adapters, Escalation Alerts, CSV exports across all 7 tables, multi-tenant JWT auth & workspace isolation, shareable read-only preview links, analytics telemetry, Native Urdu (`اردو`) RTL voice/image media simulation, importable n8n blueprint downloads, AES-256-GCM encrypted API keys (never leaked to client), strict input validation, sliding-window rate limiting (`429`), consistent error envelopes, Prospect Rebranding, rich WhatsApp cards, and full reset/market toggling.
 
 ### Optional Live AI Mode
-Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored locally in `data/demo.sqlite`). Inside **Connectors**, you can optionally switch WhatsApp Cloud API, Slack/Discord/Telegram Alerts, or Couriers from offline **Mock Mode** to live API credentials at any time.
+Inside **AI Settings** in the top navigation bar, you can optionally switch from **Smart Demo Engine (Offline / Zero API Key)** to **Google Gemini 2.0 Flash** or **OpenAI GPT-4o-mini** by pasting an API key (stored encrypted via AES-256-GCM in `data/demo.sqlite` and never returned to the client). Inside **Connectors**, you can optionally switch WhatsApp Cloud API, Slack/Discord/Telegram Alerts, or Couriers from offline **Mock Mode** to live API credentials at any time.
 
 ---
 
-## 7. Next Phase Roadmap (Phase 4: Quality & Deployment)
-* **Security & Hardening:** Strict input validation, API rate limiting, consistent error responses, and encrypted AI API key storage at rest (never returned to client).
-* **Containers & Cloud Deploy:** Multi-stage `Dockerfile`, `.env.example`, Render/Railway/VPS deployment guide, and updated Sales Call Cheat Sheet for all features.
+## 7. Production Deployment
+See [DEPLOY.md](DEPLOY.md) for Render, Railway, Docker, and Ubuntu VPS + Nginx SSL guides, or copy [.env.example](.env.example) to `.env` to run with environment secrets.

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getAllSettings, getDb, logConnectorEvent, logWebhook, plainAll } from './db.js';
+import { getAllSettings, getDb, getSecretSetting, logConnectorEvent, logWebhook, plainAll } from './db.js';
 
 /**
  * Verify Meta X-Hub-Signature-256 HMAC header when app secret is configured.
@@ -23,7 +23,7 @@ export async function sendWhatsAppOutbound({ to, body, buttons = [], niche = 'co
   const settings = getAllSettings();
   const mode = settings.wa_mode === 'live' ? 'live' : 'mock';
   const phoneId = String(settings.wa_phone_number_id || '').trim();
-  const token = String(settings.wa_access_token || '').trim();
+  const token = String(getSecretSetting('wa_access_token', '') || process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
 
   const cleanTo = String(to || '').replace(/[^\d+]/g, '') || '+923000000000';
   const payload =
@@ -83,7 +83,7 @@ export async function dispatchAlert({ event_type, niche, title, message, metadat
   const settings = getAllSettings();
   const provider = settings.alert_provider || 'mock';
   const webhookUrl = String(settings.alert_webhook_url || '').trim();
-  const tgToken = String(settings.telegram_bot_token || '').trim();
+  const tgToken = String(getSecretSetting('telegram_bot_token', '') || process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const tgChat = String(settings.telegram_chat_id || '').trim();
 
   const textSummary = `[${event_type.toUpperCase()} | ${niche}] ${title}\n${message}`;

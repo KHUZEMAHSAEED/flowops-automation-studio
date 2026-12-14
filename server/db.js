@@ -1,13 +1,17 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { seedWorkspacesAndUsers } from './auth.js';
+import { decryptSecret, encryptSecret, isEncryptedValue } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(APP_ROOT, 'data');
+export const DATA_DIR = path.resolve(process.env.FLOWOPS_DATA_DIR || path.join(APP_ROOT, 'data'));
 export const DB_PATH = path.join(DATA_DIR, 'demo.sqlite');
+
+const SECRET_SETTING_KEYS = new Set(['ai_api_key', 'wa_app_secret', 'wa_access_token', 'telegram_bot_token', 'jwt_secret']);
 
 let instance = null;
 
@@ -162,6 +166,7 @@ export function getDb() {
       seedWorkspacesAndUsers(instance);
     }
   }
+  migratePlaintextSecrets(instance);
   return instance;
 }
 
@@ -487,15 +492,56 @@ function initSchema(db) {
   `);
 }
 
+function getMasterEncryptionSeed(db = getDb()) {
+  if (process.env.FLOWOPS_ENCRYPTION_KEY && process.env.FLOWOPS_ENCRYPTION_KEY.trim()) {
+    return process.env.FLOWOPS_ENCRYPTION_KEY.trim();
+  }
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'app_crypto_key'").get();
+  if (row && String(row.value).trim()) return String(row.value).trim();
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+    'app_crypto_key',
+    generated
+  );
+  return generated;
+}
+
+function migratePlaintextSecrets(db) {
+  const seed = getMasterEncryptionSeed(db);
+  for (const key of SECRET_SETTING_KEYS) {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    if (row && String(row.value).trim() && !isEncryptedValue(row.value)) {
+      db.prepare('UPDATE settings SET value = ? WHERE key = ?').run(encryptSecret(row.value, seed), key);
+    }
+  }
+}
+
 export function getSetting(key, fallback = '') {
+  if (SECRET_SETTING_KEYS.has(key)) {
+    return '';
+  }
   const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? String(row.value) : fallback;
 }
 
+export function getSecretSetting(key, fallback = '') {
+  const db = getDb();
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  if (!row || !String(row.value).trim()) return fallback;
+  const raw = String(row.value);
+  return isEncryptedValue(raw) ? decryptSecret(raw, getMasterEncryptionSeed(db)) : raw;
+}
+
+export function hasSecretSetting(key) {
+  return Boolean(getSecretSetting(key, '').trim());
+}
+
 export function setSetting(key, value) {
-  getDb()
-    .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run(key, String(value));
+  const db = getDb();
+  const valStr = SECRET_SETTING_KEYS.has(key)
+    ? encryptSecret(String(value ?? ''), getMasterEncryptionSeed(db))
+    : String(value ?? '');
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, valStr);
 }
 
 export function getAllSettings() {
@@ -503,7 +549,6 @@ export function getAllSettings() {
     market_mode: 'pk',
     lang_mode: 'en',
     ai_provider: 'demo',
-    ai_api_key: '',
     agency_name: 'FlowOps Automation Studio',
     prospect_cod_name: '',
     prospect_cod_courier: '',
@@ -518,13 +563,10 @@ export function getAllSettings() {
     prospect_school_name: '',
     wa_mode: 'mock',
     wa_verify_token: 'flowops-verify-token',
-    wa_app_secret: '',
     wa_phone_number_id: '',
-    wa_access_token: '',
     wa_default_niche: 'cod',
     alert_provider: 'mock',
     alert_webhook_url: '',
-    telegram_bot_token: '',
     telegram_chat_id: '',
     courier_provider: 'mock',
     active_workspace_id: '1',
@@ -532,6 +574,9 @@ export function getAllSettings() {
   };
   const rows = getDb().prepare('SELECT key, value FROM settings').all();
   for (const row of rows) {
+    if (SECRET_SETTING_KEYS.has(row.key) || row.key === 'app_crypto_key' || row.key === 'jwt_secret') {
+      continue;
+    }
     defaults[row.key] = row.value;
   }
   return defaults;
